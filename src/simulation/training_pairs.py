@@ -69,7 +69,7 @@ def load_training_pairs(path: Path) -> TrainingPairs:
         if "artifact_event_mask" not in arrays.files:
             raise ValueError(
                 f"Training pairs at {path} lack artifact event masks. "
-                "Run `uv run main.py prepare` to regenerate them."
+                "Rerun preparation for this version to regenerate them."
             )
         return TrainingPairs(
             time=arrays["time"],

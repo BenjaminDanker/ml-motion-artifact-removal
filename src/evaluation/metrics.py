@@ -39,7 +39,7 @@ def compute_metrics(
     noisy: np.ndarray,
     denoised: np.ndarray,
     clean: np.ndarray,
-    window_size: int,
+    skip_leading_samples: int,
     artifact_event_mask: np.ndarray,
 ) -> dict[str, float | None | dict[str, float | None]]:
     """Score full windows overall and by whether they contain an artifact event.
@@ -49,14 +49,14 @@ def compute_metrics(
     """
     if clean.ndim != 2 or clean.shape != noisy.shape or clean.shape != denoised.shape:
         raise ValueError("Metrics require matching arrays of signal rows.")
-    if not clean.shape[0] or not 1 <= window_size <= clean.shape[1]:
+    if not clean.shape[0] or not 0 <= skip_leading_samples < clean.shape[1]:
         raise ValueError("Metrics require signals with at least one full window each.")
     if artifact_event_mask.shape != clean.shape or artifact_event_mask.dtype != bool:
         raise ValueError(
             "Metrics require a boolean artifact event mask matching the signals."
         )
 
-    start = window_size - 1
+    start = skip_leading_samples
     sample_indices = np.arange(clean.shape[1])
     last_event = np.where(artifact_event_mask, sample_indices, -1)
     np.maximum.accumulate(last_event, axis=1, out=last_event)

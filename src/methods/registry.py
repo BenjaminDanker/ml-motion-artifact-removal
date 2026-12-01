@@ -1,0 +1,56 @@
+"""Register versions and resolve names without importing stage dependencies."""
+
+import re
+from collections.abc import Iterable
+
+from methods.base import Version
+from methods.lstm.versions import VERSIONS as LSTM_VERSIONS
+from methods.none.versions import VERSIONS as NONE_VERSIONS
+from methods.splinesg.versions import VERSIONS as SPLINESG_VERSIONS
+from methods.tddr.versions import VERSIONS as TDDR_VERSIONS
+
+VERSION_NAME = re.compile(r"^[a-z0-9]+_v[0-9]+_[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+class VersionRegistry:
+    """Collect versions and resolve exact names or unique prefixes."""
+
+    def __init__(self, versions: Iterable[Version] = ()) -> None:
+        self._versions: dict[str, Version] = {}
+        for version in versions:
+            self.register(version)
+
+    def register(self, version: Version) -> None:
+        if not VERSION_NAME.fullmatch(version.name):
+            raise ValueError(
+                f"Invalid version name {version.name!r}. "
+                "Use <family>_v<N>_<kebab-case-descriptor>."
+            )
+        if version.family != version.name.split("_", 1)[0]:
+            raise ValueError(
+                f"Version {version.name!r} does not match family {version.family!r}."
+            )
+        if version.name in self._versions:
+            raise ValueError(f"Duplicate version name {version.name!r}.")
+        self._versions[version.name] = version
+
+    def versions(self) -> tuple[Version, ...]:
+        return tuple(self._versions.values())
+
+    def lookup(self, name: str) -> Version:
+        if name in self._versions:
+            return self._versions[name]
+        matches = [key for key in self._versions if name and key.startswith(name)]
+        if len(matches) == 1:
+            return self._versions[matches[0]]
+        if matches:
+            error = f"Ambiguous version prefix {name!r} (matches {', '.join(matches)})."
+        else:
+            error = f"Unknown version {name!r}."
+        known = ", ".join(self._versions) or "(none)"
+        raise ValueError(f"{error} Known versions: {known}.")
+
+
+REGISTRY = VersionRegistry(
+    (*LSTM_VERSIONS, *TDDR_VERSIONS, *SPLINESG_VERSIONS, *NONE_VERSIONS)
+)

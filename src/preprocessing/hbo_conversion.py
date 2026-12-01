@@ -113,7 +113,7 @@ def convert_recording_to_hbo(
     try:
         hbo = _preprocess_hbo(recording, amplitudes, time, config)
     except ValueError as error:
-        # SciPy reports insufficient samples in the filters used by SplineSG.
+        # SciPy reports insufficient samples in the preprocessing filters.
         message = str(error)
         if "greater than padlen" in message or "window_length must be less" in message:
             raise RecordingTooShortError(
@@ -138,15 +138,16 @@ def preprocess_amplitudes(
         return None
 
     # Homer3 takes the magnitude before OD. Cedalion expects positive inputs.
-    optical_density = nirs.int2od(abs(amplitudes))
+    corrected = nirs.int2od(abs(amplitudes))
     # Cedalion uses p to scale SciPy's smoothing residual bound, whereas Homer3
     # uses p as the csaps smoothing weight. Cedalion also applies an internal
     # order-4 low-pass before padding. Homer3 filters after padding with order 3.
-    corrected = motion_correct.motion_correct_splineSG(
-        optical_density,
-        p=config.spline_p,
-        frame_size=config.spline_frame_size_sec * units.s,
-    )
+    if config.apply_splinesg:
+        corrected = motion_correct.motion_correct_splineSG(
+            corrected,
+            p=config.spline_p,
+            frame_size=config.spline_frame_size_sec * units.s,
+        )
 
     # Homer3 applies separate order-3 low-pass and order-5 high-pass filters.
     # Use Cedalion's single-cutoff branches to preserve those orders.

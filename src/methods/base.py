@@ -1,0 +1,114 @@
+"""Interfaces for method versions and loaded denoisers."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
+
+from config import (
+    DenoisingConfig,
+    EvaluationConfig,
+    InferenceConfig,
+    PreparationConfig,
+    TrainingConfig,
+)
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from simulation.training_pairs import TrainingPairs
+    from training.splits import SignalSplit
+
+
+class Denoiser(ABC):
+    """A loaded method that corrects rows of HbO in M·mm."""
+
+    device: str = "cpu"
+    sampling_rate_hz: float | None = None
+    # Leading samples returned unchanged, and the subjects a learned method saw.
+    passthrough_samples: int = 0
+    train_subjects: tuple[int, ...] | None = None
+
+    def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
+        """Return whether the method can correct signals at this rate."""
+        return True
+
+    def minimum_samples(self, sampling_rate_hz: float) -> int:
+        """Return the shortest recording this method can denoise."""
+        return 2
+
+    @abstractmethod
+    def denoise(
+        self,
+        signals: np.ndarray,
+        sampling_rate_hz: float,
+        *,
+        signal_seconds: list[float] | None = None,
+    ) -> np.ndarray:
+        """Return corrected signals of the same shape and optionally time each row."""
+
+
+class TrainingResult(TypedDict):
+    """Training losses, timings and device for the training report."""
+
+    device: str
+    losses: dict[str, list[float]]
+    timings: dict[str, float | list[float]]
+
+
+@dataclass(frozen=True)
+class Version(ABC):
+    """Settings and entry points for one named method version."""
+
+    name: str
+    family: str
+    preparation: PreparationConfig = field(default_factory=PreparationConfig)
+    training: TrainingConfig | None = None
+    evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
+    denoising: DenoisingConfig = field(default_factory=DenoisingConfig)
+
+    @property
+    def trainable(self) -> bool:
+        return self.training is not None
+
+    @property
+    def processed_dir(self) -> Path:
+        return self.preparation.paths.processed_root / self.name
+
+    @property
+    def results_dir(self) -> Path:
+        return self.preparation.paths.results_root / self.name
+
+    @property
+    def checkpoint_file(self) -> Path:
+        return self.results_dir / "model.pt"
+
+    @property
+    def training_pairs_file(self) -> Path:
+        return self.processed_dir / "training_pairs.npz"
+
+    @property
+    def data_split_file(self) -> Path:
+        return self.processed_dir / "data_split.npz"
+
+    @property
+    def denoised_test_file(self) -> Path:
+        return self.processed_dir / "denoised_test.npz"
+
+    def require_checkpoint(self) -> None:
+        """Name the training command if the checkpoint is missing."""
+        if not self.checkpoint_file.is_file():
+            raise FileNotFoundError(
+                f"Checkpoint file is missing at {self.checkpoint_file}. "
+                f"Run `uv run main.py train {self.name}` to create it."
+            )
+
+    @abstractmethod
+    def load(self, config: InferenceConfig) -> Denoiser:
+        """Load the version for evaluation or denoising."""
+
+    def train(self, pairs: TrainingPairs, split: SignalSplit) -> TrainingResult:
+        """Fit a learned version, save its checkpoint, and return report fields."""
+        raise NotImplementedError(f"{self.name} has no training step.")

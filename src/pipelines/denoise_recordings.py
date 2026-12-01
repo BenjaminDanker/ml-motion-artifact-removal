@@ -1,4 +1,4 @@
-"""Run the trained LSTM denoiser on whole SNIRF recordings."""
+"""Run a method version on whole SNIRF recordings."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -7,15 +7,12 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 
-from config import DenoisingConfig
-from evaluation.inference import denoise_signals
-from model.checkpoint import load_checkpoint, restore_denoiser
+from methods.base import Denoiser, Version
 from preprocessing.hbo_conversion import (
     RecordingTooShortError,
     convert_recording_to_hbo,
 )
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
-from training.device import select_device
 from visualization.plots import plot_recording_denoising
 
 
@@ -32,34 +29,24 @@ def _find_recordings(paths: Sequence[Path]) -> list[Path]:
     return list(recordings.values())
 
 
-def main(paths: Sequence[Path], config: DenoisingConfig = DenoisingConfig()) -> None:
-    """Save preprocessed and denoised HbO on the checkpoint's time grid.
-
-    The first ``window_size - 1`` samples are passed through unchanged.
-    """
+def main(
+    version: Version, paths: Sequence[Path], output_dir: Path | None = None
+) -> None:
+    """Save the preprocessed and denoised HbO on a uniform time grid."""
     start = perf_counter()
+    config = version.denoising
+    if output_dir is None:
+        output_dir = version.results_dir / "denoised"
     recordings = _find_recordings(paths)
-    device = select_device(config.device)
-    checkpoint = load_checkpoint(config.model_file, device)
-    sampling_rate_hz = checkpoint.get("sampling_rate_hz")
-    if (
-        sampling_rate_hz is None
-        or not np.isfinite(sampling_rate_hz)
-        or sampling_rate_hz <= 0
-    ):
-        raise ValueError(
-            f"Checkpoint at {config.model_file} is missing a valid sampling rate. "
-            "Please retrain with `uv run main.py train`."
-        )
+    method = version.load(config)
     low_pass_hz = config.preprocessing.bandpass_hz[1]
-    if low_pass_hz and sampling_rate_hz / 2 < low_pass_hz:
-        raise ValueError(
-            f"The checkpoint's {sampling_rate_hz:g} Hz rate aliases the "
-            f"{low_pass_hz:g} Hz HbO band; retrain at a rate of at least "
-            f"{2 * low_pass_hz:g} Hz."
-        )
-    model, normalizer, window_size = restore_denoiser(checkpoint, device)
-    prefix = window_size - 1
+    target_rate = method.sampling_rate_hz
+    if target_rate is None:
+        target_rate = config.preprocessing.target_sampling_rate_hz
+    if target_rate is not None:
+        problem = _sampling_rate_problem(target_rate, low_pass_hz, method)
+        if problem is not None:
+            raise ValueError(f"{version.name}: {problem}")
 
     saved: dict[str, Path] = {}
     for path in recordings:
@@ -74,32 +61,32 @@ def main(paths: Sequence[Path], config: DenoisingConfig = DenoisingConfig()) -> 
             continue
 
         source_time, hbo, channel_labels = converted
+        sampling_rate_hz = target_rate
+        if sampling_rate_hz is None:
+            sampling_rate_hz = (source_time.size - 1) / source_time[-1]
+            problem = _sampling_rate_problem(sampling_rate_hz, low_pass_hz, method)
+            if problem is not None:
+                print(f"Skipped {path}: {problem}")
+                continue
         time = uniform_time_grid(source_time[-1], sampling_rate_hz)
-        if time.size < window_size:
+        minimum_samples = method.minimum_samples(sampling_rate_hz)
+        if time.size < minimum_samples:
             print(
                 f"Skipped {path}: {time.size} resampled samples, fewer than "
-                f"the input window of {window_size}."
+                f"the {minimum_samples} required by {version.name}."
             )
             continue
         if path.stem in saved:
             raise ValueError(
                 f"{path} and {saved[path.stem]} have the same recording stem "
-                f"and would write to the same output in {config.output_dir}."
+                f"and would write to the same output in {output_dir}."
             )
 
         preprocessed_hbo = interpolate_hbo(source_time, hbo, time)
-        denoised_scaled = denoise_signals(
-            model,
-            normalizer.transform(preprocessed_hbo.T),
-            window_size,
-            config.inference_batch_size,
-            device,
-        )
-        denoised_hbo = normalizer.inverse_transform(denoised_scaled).T
-        denoised_hbo[:prefix] = preprocessed_hbo[:prefix]
+        denoised_hbo = method.denoise(preprocessed_hbo.T, sampling_rate_hz).T
 
-        config.output_dir.mkdir(parents=True, exist_ok=True)
-        output = config.output_dir / f"{path.stem}_denoised.npz"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"{path.stem}_denoised.npz"
         np.savez(
             output,
             time=time,
@@ -109,7 +96,7 @@ def main(paths: Sequence[Path], config: DenoisingConfig = DenoisingConfig()) -> 
             sampling_rate_hz=sampling_rate_hz,
         )
         figure = plot_recording_denoising(
-            time, preprocessed_hbo, denoised_hbo, channel_labels
+            time, preprocessed_hbo, denoised_hbo, channel_labels, version.family.upper()
         )
         figure.savefig(output.with_suffix(".png"), dpi=150)
         if not config.show_plots:
@@ -120,6 +107,22 @@ def main(paths: Sequence[Path], config: DenoisingConfig = DenoisingConfig()) -> 
             f"in {perf_counter() - recording_start:.2f} s. Saved {output}."
         )
 
-    print(f"Denoising took {perf_counter() - start:.2f} s on {device}.")
+    print(f"Denoising took {perf_counter() - start:.2f} s on {method.device}.")
     if config.show_plots and saved:
         plt.show()
+
+
+def _sampling_rate_problem(
+    rate: float, low_pass_hz: float, method: Denoiser
+) -> str | None:
+    """Describe why a denoising rate cannot be used, or return None."""
+    if not np.isfinite(rate) or rate <= 0:
+        return "the denoising sampling rate must be finite and positive."
+    if low_pass_hz and rate / 2 < low_pass_hz:
+        return (
+            f"the {rate:g} Hz denoising rate aliases the {low_pass_hz:g} Hz HbO band. "
+            f"Use a rate of at least {2 * low_pass_hz:g} Hz."
+        )
+    if not method.supports_sampling_rate(rate):
+        return f"the method cannot correct signals sampled at {rate:g} Hz."
+    return None

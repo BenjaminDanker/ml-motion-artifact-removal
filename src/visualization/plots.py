@@ -71,12 +71,13 @@ def plot_denoising_example(
     denoised: np.ndarray,
     clean: np.ndarray,
     artifact_event_mask: np.ndarray,
+    method_label: str,
 ) -> Figure:
     """Compare signals from a held-out test subject."""
     figure, ax = plt.subplots(figsize=(12, 4), layout="constrained")
     ax.plot(time, noisy, label="Noisy", alpha=0.7)
     ax.plot(time, clean, label="Clean (ground truth)", alpha=0.7)
-    ax.plot(time, denoised, label="Denoised (LSTM)", linewidth=2)
+    ax.plot(time, denoised, label=f"Denoised ({method_label})", linewidth=2)
     _shade_artifact_events(ax, time, artifact_event_mask)
     ax.set(
         xlabel="Time (s)",
@@ -93,12 +94,13 @@ def plot_recording_denoising(
     preprocessed_hbo: np.ndarray,
     denoised_hbo: np.ndarray,
     channel_labels: np.ndarray,
+    method_label: str,
 ) -> Figure:
     """Compare the inputs and outputs for the channel with the largest RMS change."""
     channel = np.argmax(np.mean((denoised_hbo - preprocessed_hbo) ** 2, axis=0))
     figure, ax = plt.subplots(figsize=(12, 4), layout="constrained")
     ax.plot(time, preprocessed_hbo[:, channel], label="Preprocessed", alpha=0.7)
-    ax.plot(time, denoised_hbo[:, channel], label="Denoised (LSTM)", linewidth=2)
+    ax.plot(time, denoised_hbo[:, channel], label=f"Denoised ({method_label})", linewidth=2)
     ax.set(
         xlabel="Time (s)", ylabel="HbO (M·mm)", title=f"Channel {channel_labels[channel]}"
     )

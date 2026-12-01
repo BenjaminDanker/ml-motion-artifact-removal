@@ -1,14 +1,62 @@
-"""Synthetic SNIRF files for the preparation tests."""
+"""Shared fixtures for pipeline tests."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
 import matplotlib
 import numpy as np
 import pytest
+import torch
+
+from config import PathsConfig
+from methods.base import Version
+from methods.lstm.model import LSTMDenoiser
+from methods.registry import REGISTRY
 
 matplotlib.use("Agg")
+
+
+@pytest.fixture
+def version_at(tmp_path: Path) -> Callable[[str], Version]:
+    paths = PathsConfig(
+        raw_data_dir=tmp_path / "raw",
+        processed_root=tmp_path / "processed",
+        results_root=tmp_path / "results",
+    )
+
+    def make(name: str) -> Version:
+        version = REGISTRY.lookup(name)
+        return replace(
+            version, preparation=replace(version.preparation, paths=paths)
+        )
+
+    return make
+
+
+@pytest.fixture
+def save_checkpoint() -> Callable[..., None]:
+    def save(
+        version: Version,
+        rate: float = 8,
+        window: int = 100,
+        *,
+        train_subjects: list[int] | None = None,
+    ) -> None:
+        version.results_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint = {
+            "model_state": LSTMDenoiser(4).state_dict(),
+            "normalizer": {"mean": 0.0, "std": 1.0},
+            "hidden_size": 4,
+            "window_size": window,
+            "sampling_rate_hz": rate,
+        }
+        if train_subjects is not None:
+            checkpoint["train_subjects"] = train_subjects
+        torch.save(checkpoint, version.checkpoint_file)
+
+    return save
 
 
 @pytest.fixture

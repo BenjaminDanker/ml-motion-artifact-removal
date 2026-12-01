@@ -1,56 +1,58 @@
 import json
+import subprocess
+import sys
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
+from types import ModuleType
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
 
-from config import (
-    DenoisingConfig,
-    EvaluationConfig,
-    PathsConfig,
-    PreparationConfig,
-    PreprocessingConfig,
-    TrainingConfig,
-)
+from config import LSTMTrainingConfig
+from methods.base import Version
 from pipelines import (
     denoise_recordings,
     evaluate_denoiser,
+    list_versions,
     prepare_training_data,
+    reporting,
     train_denoiser,
 )
 from preprocessing.hbo_cache import load_hbo_cache
 from simulation.training_pairs import load_training_pairs
-
-
-@pytest.fixture
-def paths(tmp_path: Path) -> PathsConfig:
-    return PathsConfig(
-        raw_data_dir=tmp_path / "raw",
-        hbo_file=tmp_path / "processed/resting_state_hbo.npz",
-        training_pairs_file=tmp_path / "processed/training_pairs.npz",
-        results_dir=tmp_path / "results",
-    )
+from training.splits import load_split, save_split
 
 
 def test_prepare_train_evaluate_and_denoise(
     tmp_path: Path,
-    paths: PathsConfig,
+    version_at: Callable[[str], Version],
     write_run: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    version = version_at("lstm_v1")
+    version = replace(
+        version,
+        training=LSTMTrainingConfig(
+            window_size=4, hidden_size=4, batch_size=256, num_epochs=1, num_workers=0
+        ),
+        evaluation=replace(version.evaluation, inference_batch_size=64),
+        denoising=replace(version.denoising, inference_batch_size=64),
+    )
+    tddr = version_at("tddr_v1")
+    raw_data_dir = version.preparation.paths.raw_data_dir
     for subject in (10, 2, 5):
-        write_run(paths.raw_data_dir / f"sub-{subject}/nirs/task-Rest_nirs.snirf")
+        write_run(raw_data_dir / f"sub-{subject}/nirs/task-Rest_nirs.snirf")
 
-    monkeypatch.setattr(plt, "show", lambda: pytest.fail("Plots should be saved without showing"))
-    prep_config = PreparationConfig(paths=paths)
-    prepare_training_data.main(prep_config)
+    monkeypatch.setattr(
+        plt, "show", lambda: pytest.fail("Plots should be saved without showing")
+    )
+    prepare_training_data.main(version)
 
-    pairs = load_training_pairs(paths.training_pairs_file)
+    pairs = load_training_pairs(version.training_pairs_file)
     assert pairs.clean_signals.shape == pairs.noisy_signals.shape == (6, 223)
     assert pairs.artifact_event_mask.shape == (6, 223)
     assert pairs.artifact_event_mask.dtype == bool
@@ -60,44 +62,32 @@ def test_prepare_train_evaluate_and_denoise(
     np.testing.assert_array_equal(pairs.channel_numbers, [1, 2, 1, 2, 1, 2])
     assert np.all(np.any(pairs.clean_signals != pairs.noisy_signals, axis=1))
 
-    report = json.loads((paths.results_dir / "preparation.json").read_text())
-    assert report["source"] == "snirf"
-    assert report["run_count"] == 3
-    assert report["sampling_rate_hz"] == 8
-    assert report["duration_seconds"] == 222 / 8
-    assert all(run["channels_kept"] == 2 and run["conversion_seconds"] > 0 for run in report["runs"])
-    assert report["timings"]["pipeline_seconds"] >= report["timings"]["preprocessing_seconds"] > 0
-    assert (paths.results_dir / "example_simulated_run.png").is_file()
-
-    cache_paths = replace(paths, raw_data_dir=tmp_path / "missing_raw")
-    reuse_config = replace(prep_config, paths=cache_paths, rerun_preprocessing=False)
-    prepare_training_data.main(reuse_config)
-    cached_pairs = load_training_pairs(paths.training_pairs_file)
-    np.testing.assert_array_equal(pairs.clean_signals, cached_pairs.clean_signals)
-    np.testing.assert_array_equal(pairs.noisy_signals, cached_pairs.noisy_signals)
-    np.testing.assert_array_equal(pairs.artifact_event_mask, cached_pairs.artifact_event_mask)
-
-    training_config = TrainingConfig(
-        training_pairs_file=paths.training_pairs_file,
-        data_split_file=tmp_path / "outputs/data_split.npz",
-        model_file=tmp_path / "models/denoiser.pt",
-        results_dir=paths.results_dir,
-        train_fraction=0.5,
-        val_fraction=0.25,
-        window_size=4,
-        hidden_size=4,
-        batch_size=256,
-        num_epochs=1,
-        num_workers=0,
+    preparation = json.loads((version.results_dir / "preparation.json").read_text())
+    assert preparation["source"] == "snirf"
+    assert preparation["run_count"] == 3
+    assert preparation["sampling_rate_hz"] == 8
+    assert preparation["duration_seconds"] == 222 / 8
+    assert all(
+        run["channels_kept"] == 2 and run["conversion_seconds"] > 0
+        for run in preparation["runs"]
     )
-    evaluation_config = EvaluationConfig(
-        training_pairs_file=training_config.training_pairs_file,
-        data_split_file=training_config.data_split_file,
-        model_file=training_config.model_file,
-        denoised_test_file=tmp_path / "outputs/denoised_test.npz",
-        results_dir=paths.results_dir,
-        inference_batch_size=64,
+    timings = preparation["timings"]
+    assert timings["pipeline_seconds"] >= timings["preprocessing_seconds"] > 0
+    assert (version.results_dir / "example_simulated_run.png").is_file()
+
+    split = load_split(version.data_split_file)
+    np.testing.assert_array_equal(
+        np.sort(np.concatenate([split.train, split.validation, split.test])),
+        np.arange(6),
     )
+    np.testing.assert_array_equal(
+        np.sort(np.concatenate([
+            split.train_subjects, split.validation_subjects, split.test_subjects
+        ])),
+        [2, 5, 10],
+    )
+    test_indices = split.test
+
     real_dir = tmp_path / "recordings"
     write_run(real_dir / "pruned.snirf")
     short = write_run(tmp_path / "short.snirf", has_stim=False, duration=1)
@@ -107,67 +97,62 @@ def test_prepare_train_evaluate_and_denoise(
         bad_wavelength="zero",
         sampling_rate=12,
     )
-    denoising_config = DenoisingConfig(
-        model_file=training_config.model_file,
-        output_dir=paths.results_dir / "denoised",
-        inference_batch_size=64,
-    )
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     original_threads = torch.get_num_threads()
     torch.set_num_threads(1)
     try:
-        train_denoiser.main(training_config)
-        assert not evaluation_config.denoised_test_file.exists()
-        assert not (paths.results_dir / "evaluation.json").exists()
-        assert not (paths.results_dir / "example_denoising.png").exists()
-        evaluate_denoiser.main(evaluation_config)
-        denoise_recordings.main([short, real_dir], denoising_config)
+        saved_split = version.data_split_file.read_bytes()
+        train_denoiser.main(version)
+        assert version.data_split_file.read_bytes() == saved_split
+        assert not version.denoised_test_file.exists()
+        assert not (version.results_dir / "evaluation.json").exists()
+        assert not (version.results_dir / "example_denoising.png").exists()
+        evaluate_denoiser.main(version)
+        denoise_recordings.main(version, [short, real_dir])
     finally:
         torch.set_num_threads(original_threads)
 
-    with np.load(training_config.data_split_file) as split:
-        subsets = ("train", "validation", "test")
-        np.testing.assert_array_equal(
-            np.sort(np.concatenate([split[subset] for subset in subsets])), np.arange(6)
-        )
-        np.testing.assert_array_equal(
-            np.sort(np.concatenate([split[f"{subset}_subjects"] for subset in subsets])), [2, 5, 10]
-        )
-        test_indices = split["test"]
-    with np.load(evaluation_config.denoised_test_file) as output:
+    with np.load(version.denoised_test_file) as output:
         denoised = output["denoised_signals"]
         np.testing.assert_array_equal(output["row_indices"], test_indices)
     assert denoised.shape == (len(test_indices), 223)
     assert np.isfinite(denoised).all()
-    np.testing.assert_array_equal(denoised[:, :3], pairs.noisy_signals[test_indices, :3])
-    checkpoint = torch.load(training_config.model_file, map_location="cpu", weights_only=True)
+    np.testing.assert_array_equal(
+        denoised[:, :3], pairs.noisy_signals[test_indices, :3]
+    )
+    checkpoint = torch.load(
+        version.checkpoint_file, map_location="cpu", weights_only=True
+    )
     assert checkpoint["window_size"] == 4
     assert checkpoint["hidden_size"] == 4
     assert checkpoint["sampling_rate_hz"] == 8
+    assert checkpoint["train_subjects"] == sorted(split.train_subjects.tolist())
     assert checkpoint["model_state"]
     assert checkpoint["normalizer"]["std"] > 0
 
-    report = json.loads((paths.results_dir / "training.json").read_text())
-    assert report["device"] == "cpu"
-    assert report["dataset"]["test"] == {
+    training = json.loads((version.results_dir / "training.json").read_text())
+    assert training["device"] == "cpu"
+    assert training["dataset"]["test"] == {
         "subjects": 1,
         "signals": 2,
         "samples": 446,
         "samples_per_signal": 223,
     }
-    assert report["config"]["window_size"] == 4
-    assert len(report["losses"]["train"]) == len(report["losses"]["validation"]) == 1
-    assert "metrics" not in report
-    assert len(report["timings"]["epoch_seconds"]) == 1
-    assert report["timings"]["training_seconds"] >= report["timings"]["epoch_seconds"][0] > 0
-    assert "inference_seconds" not in report["timings"]
-    assert (paths.results_dir / "loss_curve.png").is_file()
+    assert training["settings"]["training"]["window_size"] == 4
+    losses = training["losses"]
+    assert len(losses["train"]) == len(losses["validation"]) == 1
+    assert "metrics" not in training
+    timings = training["timings"]
+    assert len(timings["epoch_seconds"]) == 1
+    assert timings["training_seconds"] >= timings["epoch_seconds"][0] > 0
+    assert "inference_seconds" not in timings
+    assert (version.results_dir / "loss_curve.png").is_file()
 
-    evaluation = json.loads((paths.results_dir / "evaluation.json").read_text())
+    evaluation = json.loads((version.results_dir / "evaluation.json").read_text())
     assert evaluation["device"] == "cpu"
-    assert evaluation["dataset"] == report["dataset"]
-    assert evaluation["checkpoint_path"] == str(training_config.model_file)
-    residuals = denoised[:, 3:] - pairs.clean_signals[test_indices, 3:]
+    assert evaluation["dataset"] == training["dataset"]
+    assert evaluation["checkpoint_path"] == str(version.checkpoint_file)
+    residuals = denoised[:, 19:] - pairs.clean_signals[test_indices, 19:]
     assert evaluation["metrics"]["denoised_rmse_m_mm"] == pytest.approx(
         np.sqrt(np.mean(residuals**2))
     )
@@ -177,9 +162,22 @@ def test_prepare_train_evaluate_and_denoise(
     signal_seconds = evaluation["timings"]["inference_seconds_per_signal"]
     assert len(signal_seconds) == len(test_indices)
     assert evaluation["timings"]["inference_seconds"] >= sum(signal_seconds) > 0
-    assert (paths.results_dir / "example_denoising.png").is_file()
+    assert (version.results_dir / "example_denoising.png").is_file()
 
-    output_dir = denoising_config.output_dir
+    for report in (preparation, training, evaluation):
+        assert report["version"] == version.name
+        assert report["family"] == version.family
+        assert report["settings"] == preparation["settings"]
+        assert set(report["settings"]) == {
+            "preparation", "training", "evaluation", "denoising"
+        }
+        git = report["git"]
+        if git["head"] is not None:
+            assert len(git["head"]) in (40, 64)
+            int(git["head"], 16)
+        assert git["dirty"] is None or isinstance(git["dirty"], bool)
+
+    output_dir = version.results_dir / "denoised"
     assert {path.name for path in output_dir.iterdir()} == {
         "rest_denoised.npz", "rest_denoised.png"
     }
@@ -199,55 +197,217 @@ def test_prepare_train_evaluate_and_denoise(
     assert f"Skipped {real_dir / 'pruned.snirf'}: no channels survived" in stdout
     assert "Denoising took" in stdout
 
+    prepare_training_data.main(tddr)
+    tddr_pairs = load_training_pairs(tddr.training_pairs_file)
+    for field in fields(pairs):
+        np.testing.assert_array_equal(
+            getattr(pairs, field.name), getattr(tddr_pairs, field.name)
+        )
+    tddr_split = load_split(tddr.data_split_file)
+    for field in fields(split):
+        np.testing.assert_array_equal(
+            getattr(split, field.name), getattr(tddr_split, field.name)
+        )
+    tddr_preparation = json.loads((tddr.results_dir / "preparation.json").read_text())
+    assert tddr_preparation["source"] == "cache"
+    assert tddr_preparation["hbo_cache_file"] == preparation["hbo_cache_file"]
 
-@pytest.mark.parametrize(
-    ("missing_file", "stage"),
-    [
-        ("training_pairs_file", "prepare"),
-        ("data_split_file", "train"),
-        ("model_file", "train"),
-    ],
-)
-def test_evaluate_names_the_missing_input_and_its_stage(
-    tmp_path: Path, missing_file: str, stage: str
-) -> None:
-    config = EvaluationConfig(
-        training_pairs_file=tmp_path / "training_pairs.npz",
-        data_split_file=tmp_path / "data_split.npz",
-        model_file=tmp_path / "denoiser.pt",
+    evaluate_denoiser.main(tddr)
+    with np.load(tddr.denoised_test_file) as output:
+        np.testing.assert_array_equal(output["row_indices"], test_indices)
+        assert output["denoised_signals"].shape == denoised.shape
+        assert np.isfinite(output["denoised_signals"]).all()
+    tddr_evaluation = json.loads((tddr.results_dir / "evaluation.json").read_text())
+    assert tddr_evaluation["settings"]["training"] is None
+    assert tddr_evaluation["checkpoint_path"] is None
+    assert tddr_evaluation["dataset"] == evaluation["dataset"]
+    assert (
+        tddr_evaluation["metrics"]["noisy_rmse_m_mm"]
+        == evaluation["metrics"]["noisy_rmse_m_mm"]
     )
-    missing_path = getattr(config, missing_file)
-    for path in (config.training_pairs_file, config.data_split_file, config.model_file):
+    assert not tddr.checkpoint_file.exists()
+
+    capsys.readouterr()
+    list_versions.main([version, tddr, version_at("none_v1")])
+    lstm_status, tddr_status, none_status = capsys.readouterr().out.splitlines()
+    assert "trainable: yes" in lstm_status and "model.pt" in lstm_status
+    assert "denoised/" in lstm_status
+    assert "trainable: no" in tddr_status and "evaluation.json" in tddr_status
+    assert "model.pt" not in tddr_status
+    assert none_status.endswith("outputs: shared HbO cache")
+
+
+def test_classical_training_is_a_no_op(
+    version_at: Callable[[str], Version], capsys: pytest.CaptureFixture[str]
+) -> None:
+    version = version_at("tddr_v1")
+    train_denoiser.main(version)
+    assert not version.processed_dir.exists()
+    assert not version.results_dir.exists()
+    assert f"{version.name}: nothing to train." in capsys.readouterr().out
+
+    main_path = Path(__file__).resolve().parents[1] / "main.py"
+    result = subprocess.run(
+        [sys.executable, str(main_path), "train", "tddr_v1"],
+        capture_output=True, text=True, timeout=5, check=True,
+    )
+    assert f"{version.name}: nothing to train." in result.stdout
+
+
+@pytest.mark.parametrize("missing_file", ["training_pairs_file", "data_split_file"])
+@pytest.mark.parametrize("stage", [evaluate_denoiser, train_denoiser])
+def test_stages_name_missing_preparation_outputs(
+    version_at: Callable[[str], Version], missing_file: str, stage: ModuleType
+) -> None:
+    version = version_at("lstm_v1")
+    missing_path = getattr(version, missing_file)
+    version.processed_dir.mkdir(parents=True)
+    for path in (version.training_pairs_file, version.data_split_file):
         if path != missing_path:
             path.touch()
 
     with pytest.raises(FileNotFoundError) as error:
-        evaluate_denoiser.main(config)
+        stage.main(version)
     assert str(missing_path) in str(error.value)
-    assert f"uv run main.py {stage}" in str(error.value)
+    assert f"uv run main.py prepare {version.name}" in str(error.value)
 
 
-def test_prepare_aligns_mixed_runs_and_resamples_cached_hbo(
-    paths: PathsConfig, write_run: Callable[..., Path]
+@pytest.fixture
+def prepared_lstm(
+    version_at: Callable[[str], Version], write_run: Callable[..., Path]
+) -> Version:
+    version = version_at("lstm_v1")
+    version = replace(version, evaluation=replace(version.evaluation, device="cpu"))
+    raw_data_dir = version.preparation.paths.raw_data_dir
+    for subject in (1, 2, 3):
+        write_run(raw_data_dir / f"sub-{subject}/nirs/task-Rest_nirs.snirf")
+    prepare_training_data.main(version)
+    return version
+
+
+def test_evaluate_requires_the_version_checkpoint_and_a_matching_split(
+    prepared_lstm: Version,
 ) -> None:
-    write_run(paths.raw_data_dir / "sub-1/nirs/task-Rest_nirs.snirf")
-    write_run(paths.raw_data_dir / "sub-2/nirs/task-Resting_nirs.snirf", rest_duration=27)
-    prepare_training_data.main(PreparationConfig(paths=paths))
-    assert load_training_pairs(paths.training_pairs_file).time.size == 215
-    with np.load(paths.hbo_file) as cache:
-        np.testing.assert_array_equal(cache["time"], np.tile(np.arange(215) / 8, (2, 1)))
+    version = prepared_lstm
+    with pytest.raises(
+        FileNotFoundError, match=f"Checkpoint.*train {version.name}"
+    ) as error:
+        evaluate_denoiser.main(version)
+    assert str(version.checkpoint_file) in str(error.value)
 
-    prepare_training_data.main(
-        PreparationConfig(
-            paths=replace(paths, raw_data_dir=paths.raw_data_dir / "missing"),
-            preprocessing=PreprocessingConfig(target_sampling_rate_hz=4),
-            rerun_preprocessing=False,
-        )
+    split = load_split(version.data_split_file)
+    mismatched_split = replace(split, signal_subjects=split.signal_subjects[::-1])
+    save_split(mismatched_split, version.data_split_file)
+    with pytest.raises(ValueError, match=f"no longer matches.*prepare {version.name}"):
+        evaluate_denoiser.main(version)
+
+
+@pytest.mark.parametrize(
+    "has_train_subjects", [True, False], ids=["different", "missing"]
+)
+def test_evaluate_requires_checkpoint_training_subjects_to_match_the_split(
+    prepared_lstm: Version,
+    save_checkpoint: Callable[..., None],
+    has_train_subjects: bool,
+) -> None:
+    version = prepared_lstm
+    split = load_split(version.data_split_file)
+    subjects = split.test_subjects.tolist() if has_train_subjects else None
+    save_checkpoint(version, window=4, train_subjects=subjects)
+
+    with pytest.raises(
+        ValueError, match=f"training subjects of the current split.*train {version.name}"
+    ):
+        evaluate_denoiser.main(version)
+    assert not version.denoised_test_file.exists()
+    assert not (version.results_dir / "evaluation.json").exists()
+
+
+def test_evaluate_rejects_passthrough_longer_than_skip_leading_samples(
+    prepared_lstm: Version, save_checkpoint: Callable[..., None]
+) -> None:
+    version = replace(
+        prepared_lstm,
+        evaluation=replace(prepared_lstm.evaluation, skip_leading_samples=3),
     )
-    pairs = load_training_pairs(paths.training_pairs_file)
-    np.testing.assert_array_equal(pairs.time, np.arange(108) / 4)
-    report = json.loads((paths.results_dir / "preparation.json").read_text())
+    split = load_split(version.data_split_file)
+    save_checkpoint(version, window=5, train_subjects=split.train_subjects.tolist())
+
+    with pytest.raises(
+        ValueError, match="first 4 samples.*skips only 3.*skip_leading_samples"
+    ):
+        evaluate_denoiser.main(version)
+    assert not version.denoised_test_file.exists()
+
+
+def test_hbo_cache_distinguishes_raw_dataset_paths_with_the_same_basename(
+    version_at: Callable[[str], Version], tmp_path: Path
+) -> None:
+    preparation = version_at("lstm_v1").preparation
+    raw = preparation.paths.raw_data_dir
+    other_raw = tmp_path / "alternate" / raw.name
+    raw.mkdir()
+    other_raw.mkdir(parents=True)
+    other_preparation = replace(
+        preparation, paths=replace(preparation.paths, raw_data_dir=other_raw)
+    )
+
+    assert other_preparation.hbo_cache_file != preparation.hbo_cache_file
+
+
+def test_prepare_caches_each_preprocessing_grid_and_can_force_a_rerun(
+    version_at: Callable[[str], Version], write_run: Callable[..., Path]
+) -> None:
+    version = version_at("lstm_v1")
+    preparation = version.preparation
+    raw = preparation.paths.raw_data_dir
+    write_run(raw / "sub-1/nirs/task-Rest_nirs.snirf")
+    write_run(raw / "sub-2/nirs/task-Resting_nirs.snirf", rest_duration=27)
+    write_run(raw / "sub-3/nirs/task-Rest_nirs.snirf", sampling_rate=12)
+    prepare_training_data.main(version)
+    assert load_training_pairs(version.training_pairs_file).time.size == 215
+    with np.load(preparation.hbo_cache_file) as cache:
+        np.testing.assert_array_equal(
+            cache["time"], np.tile(np.arange(215) / 8, (3, 1))
+        )
+
+    target = replace(
+        preparation,
+        preprocessing=replace(preparation.preprocessing, target_sampling_rate_hz=7.7),
+    )
+    target_version = replace(version, preparation=target)
+    prepare_training_data.main(target_version)
+    assert target.hbo_cache_file != preparation.hbo_cache_file
+    assert target.hbo_cache_file.name.startswith(f"{raw.name}-")
+    assert load_hbo_cache(preparation.hbo_cache_file)[0].time.size == 215
+    expected = load_training_pairs(version.training_pairs_file)
+    np.testing.assert_array_equal(expected.time, np.arange(206) / 7.7)
+
+    prepare_training_data.main(target_version)
+    cached = load_training_pairs(version.training_pairs_file)
+    for field in fields(expected):
+        np.testing.assert_array_equal(
+            getattr(cached, field.name), getattr(expected, field.name)
+        )
+    report = json.loads((version.results_dir / "preparation.json").read_text())
     assert report["source"] == "cache"
-    assert report["sampling_rate_hz"] == 4
     assert all(run["conversion_seconds"] is None for run in report["runs"])
-    assert load_hbo_cache(paths.hbo_file)[0].time.size == 215
+
+    forced_version = replace(
+        target_version, preparation=replace(target, rerun_preprocessing=True)
+    )
+    prepare_training_data.main(forced_version)
+    forced_report = json.loads((version.results_dir / "preparation.json").read_text())
+    assert forced_report["source"] == "snirf"
+    assert forced_report["hbo_cache_file"] == report["hbo_cache_file"]
+    assert target.hbo_cache_file.is_file()
+
+
+def test_reports_use_null_when_git_is_unavailable(
+    version_at: Callable[[str], Version], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = version_at("none_v1")
+    monkeypatch.setenv("PATH", "")
+    reporting.write_report(version, "preparation", {})
+    report = json.loads((version.results_dir / "preparation.json").read_text())
+    assert report["git"] == {"head": None, "dirty": None}

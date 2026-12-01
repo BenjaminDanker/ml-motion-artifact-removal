@@ -1,1 +1,1 @@
-"""Entry points for data preparation and LSTM training."""
+"""Stages shared by all method versions."""

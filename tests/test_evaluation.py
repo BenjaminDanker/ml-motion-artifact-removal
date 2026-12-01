@@ -26,7 +26,7 @@ def test_metrics_skip_the_unpredicted_prefix_and_average_pearson_by_signal() -> 
     noisy = np.array([[0, 2, 3, 4], [0, 102, 101, 100]])
     denoised = clean.copy()
     denoised[:, 0] = 0
-    metrics = compute_metrics(noisy, denoised, clean, 2, np.zeros_like(clean, dtype=bool))
+    metrics = compute_metrics(noisy, denoised, clean, 1, np.zeros_like(clean, dtype=bool))
     assert metrics["noisy_rmse_m_mm"] == pytest.approx(np.sqrt(20 / 6))
     assert metrics["denoised_rmse_m_mm"] == 0
     assert metrics["relative_rmse_reduction_percent"] == 100
@@ -42,7 +42,7 @@ def test_metrics_partition_full_windows_at_and_after_events() -> None:
     mask[0, [0, 4]] = True
     mask[1, 5] = True
 
-    metrics = compute_metrics(noisy, denoised, clean, 3, mask)
+    metrics = compute_metrics(noisy, denoised, clean, 2, mask)
 
     assert metrics["noisy_rmse_m_mm"] == pytest.approx(np.sqrt(448 / 10))
     assert metrics["denoised_rmse_m_mm"] == pytest.approx(np.sqrt(175 / 10))
@@ -64,7 +64,7 @@ def test_metrics_partition_full_windows_at_and_after_events() -> None:
 
 def test_metrics_handle_empty_regions_and_undefined_values() -> None:
     clean = np.ones((2, 3))
-    metrics = compute_metrics(clean, clean, clean, 1, np.zeros_like(clean, dtype=bool))
+    metrics = compute_metrics(clean, clean, clean, 0, np.zeros_like(clean, dtype=bool))
     assert metrics["relative_rmse_reduction_percent"] is None
     assert metrics["noisy_mean_pearson_r"] is None
     assert metrics["denoised_mean_pearson_r"] is None
