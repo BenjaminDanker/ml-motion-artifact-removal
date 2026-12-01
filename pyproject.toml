@@ -1,0 +1,29 @@
+[project]
+name = "motion-artifact-removal"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["cedalion==25.1.*", "numpy", "scipy", "torch==2.14.*", "matplotlib"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+# Only install dependencies; the code runs from src/ via main.py.
+package = false
+
+# PyTorch's CUDA 12.6 builds still include kernels for older GPUs such as the
+# GTX 960 (Maxwell); 2.14 is the last release built for CUDA 12.6. That index
+# has no macOS builds, so macOS uses PyPI's.
+[tool.uv.sources]
+torch = { index = "pytorch-cu126", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+# No .pytest_cache folder in the repo
+addopts = "-p no:cacheprovider"
