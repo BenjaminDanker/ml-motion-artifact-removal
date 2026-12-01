@@ -129,11 +129,6 @@ class InferenceConfig:
 
 
 @dataclass(frozen=True)
-class EvaluationConfig(InferenceConfig):
-    skip_leading_samples: int = 19
-
-
-@dataclass(frozen=True)
 class DenoisingConfig(InferenceConfig):
     preprocessing: PreprocessingConfig = field(default_factory=PreprocessingConfig)
 

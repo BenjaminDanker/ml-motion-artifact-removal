@@ -1,4 +1,4 @@
-"""Run a named motion-artifact removal version or list available versions."""
+"""Run, compare, or list named motion-artifact removal versions."""
 
 import argparse
 import sys
@@ -11,21 +11,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "stage",
-        choices=["prepare", "train", "evaluate", "denoise", "all", "list"],
-        help="pipeline stage to run",
+        choices=["prepare", "train", "evaluate", "compare", "denoise", "all", "list"],
+        help="evaluate scores benchmark_v1 and compare summarizes evaluation reports",
     )
     parser.add_argument(
         "version",
         metavar="VERSION",
         nargs="?",
-        help="method version or unambiguous prefix (required except for list)",
+        help="method version or unambiguous prefix (optional for compare, unused by list)",
     )
     parser.add_argument(
-        "paths",
-        metavar="PATH",
-        type=Path,
+        "extra",
+        metavar="VERSION_OR_PATH",
         nargs="*",
-        help="SNIRF files or folders searched recursively (denoise only)",
+        help="more versions for compare or SNIRF files and folders for denoise",
     )
     parser.add_argument(
         "--output-dir",
@@ -39,13 +38,13 @@ def main() -> None:
         parser.error("--output-dir is only supported by denoise")
     if stage == "list" and args.version is not None:
         parser.error("list does not accept a VERSION or paths")
-    if stage != "denoise" and args.paths:
-        parser.error(f"{stage} does not accept paths. Only denoise accepts paths")
-    if stage != "list" and args.version is None:
+    if stage not in ("denoise", "compare") and args.extra:
+        parser.error(f"{stage} does not accept paths or additional versions")
+    if stage not in ("list", "compare") and args.version is None:
         parser.error(
             f"{stage} requires a VERSION. Run `uv run main.py list` to see versions"
         )
-    if stage == "denoise" and not args.paths:
+    if stage == "denoise" and not args.extra:
         parser.error("denoise requires at least one SNIRF file or folder path")
 
     from methods.registry import REGISTRY
@@ -54,6 +53,15 @@ def main() -> None:
         from pipelines import list_versions
 
         list_versions.main(REGISTRY.versions())
+        return
+    if stage == "compare":
+        from pipelines import compare_evaluations
+
+        try:
+            names = [args.version, *args.extra] if args.version else []
+            compare_evaluations.main([REGISTRY.lookup(name).name for name in names])
+        except (ValueError, FileNotFoundError) as error:
+            parser.error(str(error))
         return
     try:
         version = REGISTRY.lookup(args.version)
@@ -76,7 +84,9 @@ def main() -> None:
     if stage == "denoise":
         from pipelines import denoise_recordings
 
-        denoise_recordings.main(version, args.paths, args.output_dir)
+        denoise_recordings.main(
+            version, [Path(path) for path in args.extra], args.output_dir
+        )
 
 
 if __name__ == "__main__":

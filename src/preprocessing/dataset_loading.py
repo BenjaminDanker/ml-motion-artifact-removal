@@ -75,29 +75,40 @@ def align_runs(
     return aligned
 
 
-def load_resting_state_runs(
-    raw_data_dir: Path,
-    config: PreprocessingConfig = PreprocessingConfig(),
-    *,
-    conversion_seconds: dict[tuple[int, int], float] | None = None,
-) -> list[RestingRun]:
-    """Convert runs in numeric subject order and align their time grids."""
+def find_run_paths(
+    raw_data_dir: Path, pattern: str, subjects_to_keep: Sequence[int] | None = None
+) -> list[tuple[int, int, Path]]:
+    """Find recordings in numeric subject order and number runs per subject."""
     subjects = sorted(
         (int(folder.name[4:]), folder)
         for folder in raw_data_dir.glob("sub-*")
         if folder.is_dir() and folder.name[4:].isdecimal()
     )
+    return [
+        (subject, run, path)
+        for subject, folder in subjects
+        if subjects_to_keep is None or subject in subjects_to_keep
+        for run, path in enumerate(sorted((folder / "nirs").glob(pattern)), start=1)
+    ]
+
+
+def load_resting_state_runs(
+    raw_data_dir: Path,
+    config: PreprocessingConfig = PreprocessingConfig(),
+    *,
+    subjects: Sequence[int] | None = None,
+    conversion_seconds: dict[tuple[int, int], float] | None = None,
+) -> list[RestingRun]:
+    """Convert runs in numeric subject order and align their time grids."""
     runs = []
-    for subject_number, folder in subjects:
-        run_paths = sorted((folder / "nirs").glob(config.run_file_pattern))
-        for run_number, run_path in enumerate(run_paths, start=1):
-            start = perf_counter()
-            converted = convert_run_to_hbo(run_path, config)
-            if conversion_seconds is not None:
-                conversion_seconds[subject_number, run_number] = perf_counter() - start
-            if converted is not None:
-                time, hbo = converted
-                runs.append(RestingRun(subject_number, run_number, time, hbo))
+    for subject, run, path in find_run_paths(raw_data_dir, config.run_file_pattern, subjects):
+        start = perf_counter()
+        converted = convert_run_to_hbo(path, config)
+        if conversion_seconds is not None:
+            conversion_seconds[subject, run] = perf_counter() - start
+        if converted is not None:
+            time, hbo = converted
+            runs.append(RestingRun(subject, run, time, hbo))
 
     if not runs:
         raise ValueError(

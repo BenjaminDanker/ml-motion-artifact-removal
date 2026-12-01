@@ -6,7 +6,9 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 
-def _shade_artifact_events(ax: Axes, time: np.ndarray, event_mask: np.ndarray) -> None:
+def _shade_events(
+    ax: Axes, time: np.ndarray, event_mask: np.ndarray, label: str = "Artifact events"
+) -> None:
     """Shade contiguous runs of event samples, including single samples."""
     edges = np.concatenate((time[:1], (time[:-1] + time[1:]) / 2, time[-1:]))
     bounds = np.flatnonzero(np.diff(event_mask, prepend=False, append=False))
@@ -16,7 +18,7 @@ def _shade_artifact_events(ax: Axes, time: np.ndarray, event_mask: np.ndarray) -
             edges[end],
             color="tab:orange",
             alpha=0.2,
-            label="Artifact events" if index == 0 else None,
+            label=label if index == 0 else None,
         )
 
 
@@ -43,7 +45,7 @@ def plot_example_run(
         ax.plot(time, signal)
         ax.set_title(title)
         ax.set_ylabel("HbO (M·mm)")
-    _shade_artifact_events(axes[-1], time, artifact_event_mask)
+    _shade_events(axes[-1], time, artifact_event_mask)
     if artifact_event_mask.any():
         axes[-1].legend(loc="upper right")
     axes[-1].set_xlabel("Time (s)")
@@ -78,12 +80,31 @@ def plot_denoising_example(
     ax.plot(time, noisy, label="Noisy", alpha=0.7)
     ax.plot(time, clean, label="Clean (ground truth)", alpha=0.7)
     ax.plot(time, denoised, label=f"Denoised ({method_label})", linewidth=2)
-    _shade_artifact_events(ax, time, artifact_event_mask)
+    _shade_events(ax, time, artifact_event_mask)
     ax.set(
         xlabel="Time (s)",
         ylabel="HbO (M·mm)",
         title="Example from a held-out test subject",
     )
+    ax.legend()
+    ax.grid(True)
+    return figure
+
+
+def plot_motion_example(
+    time: np.ndarray,
+    reference: np.ndarray,
+    denoised: np.ndarray,
+    movement: np.ndarray,
+    title: str,
+    method_label: str,
+) -> Figure:
+    """Plot a real-motion channel and shade its movement windows."""
+    figure, ax = plt.subplots(figsize=(12, 4), layout="constrained")
+    ax.plot(time, reference, label="Low-pass reference", alpha=0.7)
+    ax.plot(time, denoised, label=f"Denoised ({method_label})", linewidth=2)
+    _shade_events(ax, time, movement, "Movement windows")
+    ax.set(xlabel="Time (s)", ylabel="HbO (M·mm)", title=title)
     ax.legend()
     ax.grid(True)
     return figure

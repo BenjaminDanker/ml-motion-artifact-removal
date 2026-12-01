@@ -15,9 +15,11 @@ def main(versions: Iterable[Version]) -> None:
             "data_split.npz": version.data_split_file,
             "preparation.json": results_dir / "preparation.json",
             "example_simulated_run.png": results_dir / "example_simulated_run.png",
-            "denoised_test.npz": version.denoised_test_file,
+            "denoised_benchmark.npz": version.denoised_benchmark_file,
+            "denoised_benchmark_motion.npz": version.denoised_motion_file,
             "evaluation.json": results_dir / "evaluation.json",
             "example_denoising.png": results_dir / "example_denoising.png",
+            "example_real_motion.png": results_dir / "example_real_motion.png",
         }
         if version.trainable:
             files.update(

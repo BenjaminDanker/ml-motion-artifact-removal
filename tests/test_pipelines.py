@@ -11,9 +11,11 @@ import numpy as np
 import pytest
 import torch
 
+from benchmark.settings import BENCHMARK_V1, BenchmarkConfig
 from config import LSTMTrainingConfig
 from methods.base import Version
 from pipelines import (
+    compare_evaluations,
     denoise_recordings,
     evaluate_denoiser,
     list_versions,
@@ -47,10 +49,19 @@ def test_prepare_train_evaluate_and_denoise(
     for subject in (10, 2, 5):
         write_run(raw_data_dir / f"sub-{subject}/nirs/task-Rest_nirs.snirf")
 
+    benchmark = replace(
+        BENCHMARK_V1, paths=version.preparation.paths, subjects=(2,), sampling_rate_hz=8
+    )
+    motion = raw_data_dir / "sub-2/nirs/task-Motion_nirs.snirf"
+    write_run(motion, has_stim=False)
+    motion.with_name("task-Motion_events.tsv").write_text(
+        "onset\tduration\n12\t1\n", encoding="utf-8"
+    )
+
     monkeypatch.setattr(
         plt, "show", lambda: pytest.fail("Plots should be saved without showing")
     )
-    prepare_training_data.main(version)
+    prepare_training_data.main(version, benchmark)
 
     pairs = load_training_pairs(version.training_pairs_file)
     assert pairs.clean_signals.shape == pairs.noisy_signals.shape == (6, 223)
@@ -86,7 +97,7 @@ def test_prepare_train_evaluate_and_denoise(
         ])),
         [2, 5, 10],
     )
-    test_indices = split.test
+    assert split.test_subjects.tolist() == [2]
 
     real_dir = tmp_path / "recordings"
     write_run(real_dir / "pruned.snirf")
@@ -102,24 +113,34 @@ def test_prepare_train_evaluate_and_denoise(
     torch.set_num_threads(1)
     try:
         saved_split = version.data_split_file.read_bytes()
-        train_denoiser.main(version)
+        train_denoiser.main(version, benchmark)
         assert version.data_split_file.read_bytes() == saved_split
-        assert not version.denoised_test_file.exists()
+        assert not version.denoised_benchmark_file.exists()
         assert not (version.results_dir / "evaluation.json").exists()
         assert not (version.results_dir / "example_denoising.png").exists()
-        evaluate_denoiser.main(version)
+        evaluate_denoiser.main(version, benchmark)
         denoise_recordings.main(version, [short, real_dir])
     finally:
         torch.set_num_threads(original_threads)
 
-    with np.load(version.denoised_test_file) as output:
+    with np.load(version.denoised_benchmark_file) as output:
         denoised = output["denoised_signals"]
-        np.testing.assert_array_equal(output["row_indices"], test_indices)
-    assert denoised.shape == (len(test_indices), 223)
+        noisy = output["noisy_signals"]
+        clean = output["clean_signals"]
+        np.testing.assert_array_equal(output["subject_numbers"], [2, 2])
+    assert denoised.shape == (2, 223)
     assert np.isfinite(denoised).all()
-    np.testing.assert_array_equal(
-        denoised[:, :3], pairs.noisy_signals[test_indices, :3]
-    )
+    assert not np.array_equal(clean, pairs.clean_signals[split.test])
+    np.testing.assert_array_equal(denoised[:, :3], noisy[:, :3])
+    with np.load(version.denoised_motion_file) as recording:
+        np.testing.assert_array_equal(recording["run_0_time"], np.arange(272) / 8)
+        np.testing.assert_array_equal(recording["run_0_channel_labels"], ["S1D1", "S2D1"])
+        assert recording["run_0_movement"][12 * 8]
+        assert recording["run_0_quiet"][27 * 8]
+        assert not np.array_equal(recording["run_0_reference"], recording["run_0_preprocessed"])
+        np.testing.assert_array_equal(
+            recording["run_0_denoised"][:, :3], recording["run_0_preprocessed"][:, :3]
+        )
     checkpoint = torch.load(
         version.checkpoint_file, map_location="cpu", weights_only=True
     )
@@ -150,23 +171,30 @@ def test_prepare_train_evaluate_and_denoise(
 
     evaluation = json.loads((version.results_dir / "evaluation.json").read_text())
     assert evaluation["device"] == "cpu"
-    assert evaluation["dataset"] == training["dataset"]
+    assert evaluation["benchmark"] == "benchmark_v1"
+    assert evaluation["benchmark_settings"]["sampling_rate_hz"] == 8
+    assert evaluation["dataset"]["simulated_signals"] == 2
     assert evaluation["checkpoint_path"] == str(version.checkpoint_file)
-    residuals = denoised[:, 19:] - pairs.clean_signals[test_indices, 19:]
-    assert evaluation["metrics"]["denoised_rmse_m_mm"] == pytest.approx(
+    residuals = denoised[:, 19:] - clean[:, 19:]
+    residuals -= residuals.mean(axis=1, keepdims=True)
+    simulated_scores = evaluation["metrics"]["simulated"]
+    assert simulated_scores["output"]["offset_free_rmse_m_mm"] == pytest.approx(
         np.sqrt(np.mean(residuals**2))
     )
-    near = evaluation["metrics"]["near_artifacts"]
-    away = evaluation["metrics"]["away_from_artifacts"]
-    assert near["sample_fraction"] + away["sample_fraction"] == pytest.approx(1)
+    assert simulated_scores["per_subject"]["2"]["output"] == simulated_scores["output"]
+    motion_scores = evaluation["metrics"]["real_motion"]
+    assert motion_scores["uncorrected"]["clean_stretches_kept_r"] == pytest.approx(1)
+    assert motion_scores["per_subject"]["2"]["output"] == motion_scores["output"]
     signal_seconds = evaluation["timings"]["inference_seconds_per_signal"]
-    assert len(signal_seconds) == len(test_indices)
+    assert len(signal_seconds) == 4
     assert evaluation["timings"]["inference_seconds"] >= sum(signal_seconds) > 0
     assert (version.results_dir / "example_denoising.png").is_file()
+    assert (version.results_dir / "example_real_motion.png").is_file()
 
     for report in (preparation, training, evaluation):
         assert report["version"] == version.name
         assert report["family"] == version.family
+        assert report["benchmark"] == benchmark.name
         assert report["settings"] == preparation["settings"]
         assert set(report["settings"]) == {
             "preparation", "training", "evaluation", "denoising"
@@ -197,7 +225,9 @@ def test_prepare_train_evaluate_and_denoise(
     assert f"Skipped {real_dir / 'pruned.snirf'}: no channels survived" in stdout
     assert "Denoising took" in stdout
 
-    prepare_training_data.main(tddr)
+    evaluate_denoiser.main(tddr, benchmark)
+    assert not tddr.training_pairs_file.exists()
+    prepare_training_data.main(tddr, benchmark)
     tddr_pairs = load_training_pairs(tddr.training_pairs_file)
     for field in fields(pairs):
         np.testing.assert_array_equal(
@@ -212,22 +242,31 @@ def test_prepare_train_evaluate_and_denoise(
     assert tddr_preparation["source"] == "cache"
     assert tddr_preparation["hbo_cache_file"] == preparation["hbo_cache_file"]
 
-    evaluate_denoiser.main(tddr)
-    with np.load(tddr.denoised_test_file) as output:
-        np.testing.assert_array_equal(output["row_indices"], test_indices)
+    with np.load(tddr.denoised_benchmark_file) as output:
+        np.testing.assert_array_equal(output["noisy_signals"], noisy)
         assert output["denoised_signals"].shape == denoised.shape
         assert np.isfinite(output["denoised_signals"]).all()
     tddr_evaluation = json.loads((tddr.results_dir / "evaluation.json").read_text())
     assert tddr_evaluation["settings"]["training"] is None
     assert tddr_evaluation["checkpoint_path"] is None
     assert tddr_evaluation["dataset"] == evaluation["dataset"]
-    assert (
-        tddr_evaluation["metrics"]["noisy_rmse_m_mm"]
-        == evaluation["metrics"]["noisy_rmse_m_mm"]
-    )
+    assert tddr_evaluation["benchmark_inputs"] == evaluation["benchmark_inputs"]
+    for part in ("simulated", "real_motion"):
+        assert (
+            tddr_evaluation["metrics"][part]["uncorrected"]
+            == evaluation["metrics"][part]["uncorrected"]
+        )
     assert not tddr.checkpoint_file.exists()
 
     capsys.readouterr()
+    compare_evaluations.main(results_root=benchmark.paths.results_root)
+    table = (benchmark.paths.results_root / "comparison.md").read_text()
+    assert capsys.readouterr().out == table
+    assert table.index("Uncorrected input") < table.index(version.name) < table.index(tddr.name)
+    assert "Error vs clean, offset-free (M·mm, lower is better)" in table
+    assert "Error near artifacts" in table and "Error away from artifacts" in table
+    assert "Shape match with clean" in table and "HRF amplitude error" in table
+    assert "Real motion left in" in table and "Real clean stretches kept" in table
     list_versions.main([version, tddr, version_at("none_v1")])
     lstm_status, tddr_status, none_status = capsys.readouterr().out.splitlines()
     assert "trainable: yes" in lstm_status and "model.pt" in lstm_status
@@ -318,26 +357,50 @@ def test_evaluate_requires_checkpoint_training_subjects_to_match_the_split(
     with pytest.raises(
         ValueError, match=f"training subjects of the current split.*train {version.name}"
     ):
-        evaluate_denoiser.main(version)
-    assert not version.denoised_test_file.exists()
+        evaluate_denoiser.main(version, replace(BENCHMARK_V1, sampling_rate_hz=8))
+    assert not version.denoised_benchmark_file.exists()
     assert not (version.results_dir / "evaluation.json").exists()
 
 
 def test_evaluate_rejects_passthrough_longer_than_skip_leading_samples(
     prepared_lstm: Version, save_checkpoint: Callable[..., None]
 ) -> None:
-    version = replace(
-        prepared_lstm,
-        evaluation=replace(prepared_lstm.evaluation, skip_leading_samples=3),
-    )
+    version = prepared_lstm
+    benchmark = replace(BENCHMARK_V1, sampling_rate_hz=8, skip_leading_samples=3)
     split = load_split(version.data_split_file)
     save_checkpoint(version, window=5, train_subjects=split.train_subjects.tolist())
 
     with pytest.raises(
         ValueError, match="first 4 samples.*skips only 3.*skip_leading_samples"
     ):
-        evaluate_denoiser.main(version)
-    assert not version.denoised_test_file.exists()
+        evaluate_denoiser.main(version, benchmark)
+    assert not version.denoised_benchmark_file.exists()
+
+
+def test_evaluate_rejects_checkpoint_sampling_rate_mismatch(
+    prepared_lstm: Version, save_checkpoint: Callable[..., None]
+) -> None:
+    split = load_split(prepared_lstm.data_split_file)
+    save_checkpoint(prepared_lstm, rate=8, window=4, train_subjects=split.train_subjects.tolist())
+
+    with pytest.raises(ValueError, match="checkpoint expects 8 Hz, but benchmark_v1 uses"):
+        evaluate_denoiser.main(prepared_lstm)
+
+
+@pytest.mark.parametrize("subject", [2, 3], ids=["validation", "training"])
+def test_prepare_rejects_benchmark_subject_in_training_or_validation(
+    version_at: Callable[[str], Version], write_run: Callable[..., Path], subject: int
+) -> None:
+    version = version_at("lstm_v1")
+    paths = version.preparation.paths
+    for number in (1, 2, 3):
+        write_run(paths.raw_data_dir / f"sub-{number}/nirs/task-Rest_nirs.snirf")
+    benchmark = BenchmarkConfig(paths=paths, subjects=(subject,), sampling_rate_hz=8)
+
+    with pytest.raises(ValueError, match=r"benchmark_v1 test subjects .*training or validation"):
+        prepare_training_data.main(version, benchmark)
+    assert not version.training_pairs_file.exists()
+    assert not version.data_split_file.exists()
 
 
 def test_hbo_cache_distinguishes_raw_dataset_paths_with_the_same_basename(

@@ -24,6 +24,6 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 # No .pytest_cache folder in the repo
 addopts = "-p no:cacheprovider"

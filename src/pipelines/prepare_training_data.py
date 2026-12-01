@@ -5,6 +5,7 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 
+from benchmark.settings import BENCHMARK_V1, BenchmarkConfig
 from methods.base import Version
 from pipelines.reporting import write_report
 from preprocessing.dataset_loading import load_resting_state_runs
@@ -16,7 +17,7 @@ from training.splits import save_split, split_signals
 from visualization.plots import plot_example_run
 
 
-def main(version: Version) -> None:
+def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
     """Prepare training pairs and a subject split for this version."""
     start = perf_counter()
     config = version.preparation
@@ -35,6 +36,19 @@ def main(version: Version) -> None:
         save_hbo_cache(cache_file, runs)
     preprocessing_seconds = perf_counter() - start
 
+    subject_numbers = np.repeat(
+        [run.subject_number for run in runs], [run.hbo.shape[1] for run in runs]
+    )
+    split = split_signals(
+        subject_numbers,
+        config.split.train_fraction,
+        config.split.val_fraction,
+        config.split.random_seed,
+    )
+    benchmark.check_split(
+        config.paths.raw_data_dir, (*split.train_subjects, *split.validation_subjects)
+    )
+
     time = runs[0].time
     sampling_rate = 1 / time[1]
     hrf = simulate_hrf(time.size, sampling_rate, config.hrf)
@@ -44,12 +58,6 @@ def main(version: Version) -> None:
         for run in runs
     ]
     pairs = build_training_pairs(runs, hrf, simulations)
-    split = split_signals(
-        pairs.subject_numbers,
-        config.split.train_fraction,
-        config.split.val_fraction,
-        config.split.random_seed,
-    )
     save_training_pairs(pairs, version.training_pairs_file)
     save_split(split, version.data_split_file)
 
@@ -68,6 +76,7 @@ def main(version: Version) -> None:
     figure.savefig(version.results_dir / "example_simulated_run.png", dpi=150)
     pipeline_seconds = perf_counter() - start
     report = {
+        "benchmark": benchmark.name,
         "source": "cache" if use_cache else "snirf",
         "hbo_cache_file": str(cache_file),
         "runs": [

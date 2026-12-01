@@ -6,6 +6,12 @@ from scipy.stats import gamma
 from config import HrfConfig
 
 
+def spm_response(sampling_rate: float) -> np.ndarray:
+    """Sample the canonical SPM response through 32 seconds."""
+    time = np.arange(int(np.floor(32 * sampling_rate)) + 1) / sampling_rate
+    return gamma.pdf(time, 6) - gamma.pdf(time, 16) / 6
+
+
 def simulate_hrf(n_samples: int, sampling_rate: float, config: HrfConfig) -> np.ndarray:
     """Convolve the original block onsets with the SPM canonical HRF."""
     if config.block_period_sec * sampling_rate < 1:
@@ -25,9 +31,7 @@ def simulate_hrf(n_samples: int, sampling_rate: float, config: HrfConfig) -> np.
             f"at least {minimum_sec:g} s is needed."
         )
 
-    last_sample = int(np.floor(32 * sampling_rate))
-    time = np.arange(last_sample + 1) / sampling_rate
-    response = gamma.pdf(time, 6) - gamma.pdf(time, 16) / 6
+    response = spm_response(sampling_rate)
     peak = response.max()
     if peak <= 0:
         raise ValueError("The sampling rate is too low to capture the HRF peak.")

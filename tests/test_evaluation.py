@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from evaluation.inference import denoise_signals
-from evaluation.metrics import compute_metrics
+from evaluation.metrics import dilate_events, score_simulated
 
 
 def test_denoise_preserves_prefix_and_predicts_remaining_samples() -> None:
@@ -21,62 +21,42 @@ def test_denoise_preserves_prefix_and_predicts_remaining_samples() -> None:
     np.testing.assert_array_equal(denoised[:, 2:], noisy[:, 2:] + 1)
 
 
-def test_metrics_skip_the_unpredicted_prefix_and_average_pearson_by_signal() -> None:
-    clean = np.array([[500, 0, 1, 2], [-500, 100, 101, 102]])
-    noisy = np.array([[0, 2, 3, 4], [0, 102, 101, 100]])
-    denoised = clean.copy()
-    denoised[:, 0] = 0
-    metrics = compute_metrics(noisy, denoised, clean, 1, np.zeros_like(clean, dtype=bool))
-    assert metrics["noisy_rmse_m_mm"] == pytest.approx(np.sqrt(20 / 6))
-    assert metrics["denoised_rmse_m_mm"] == 0
-    assert metrics["relative_rmse_reduction_percent"] == 100
-    assert metrics["denoised_mean_pearson_r"] == pytest.approx(1)
-    assert metrics["noisy_mean_pearson_r"] == pytest.approx(0)
+def test_offset_free_error_ignores_separate_signal_baselines() -> None:
+    time = np.arange(10, dtype=float)
+    clean = np.stack((time, time**2))
+    output = clean + [[19], [-100]]
+    near = np.zeros_like(clean, dtype=bool)
+    near[:, :3] = True
+    scores = score_simulated(output, clean, near, np.zeros_like(clean), np.zeros(2))
+
+    assert scores["offset_free_rmse_m_mm"] == 0
+    assert scores["near_artifacts_rmse_m_mm"] == 0
+    assert scores["away_from_artifacts_rmse_m_mm"] == 0
+    assert scores["shape_pearson_r"] == pytest.approx(1)
+    assert scores["hrf_amplitude_error_fraction"] is None
 
 
-def test_metrics_partition_full_windows_at_and_after_events() -> None:
-    clean = np.zeros((2, 7))
-    noisy = np.array([[99, 99, 2, 1, 4, 6, 8], [99, 99, 3, 5, 7, 10, 12]])
-    denoised = np.array([[99, 99, 1, 1, 2, 3, 4], [99, 99, 3, 5, 7, 5, 6]])
-    mask = np.zeros_like(clean, dtype=bool)
-    mask[0, [0, 4]] = True
-    mask[1, 5] = True
-
-    metrics = compute_metrics(noisy, denoised, clean, 2, mask)
-
-    assert metrics["noisy_rmse_m_mm"] == pytest.approx(np.sqrt(448 / 10))
-    assert metrics["denoised_rmse_m_mm"] == pytest.approx(np.sqrt(175 / 10))
-    near = {
-        "sample_fraction": 6 / 10,
-        "noisy_rmse_m_mm": np.sqrt(364 / 6),
-        "denoised_rmse_m_mm": np.sqrt(91 / 6),
-        "relative_rmse_reduction_percent": 50,
-    }
-    away = {
-        "sample_fraction": 4 / 10,
-        "noisy_rmse_m_mm": np.sqrt(84 / 4),
-        "denoised_rmse_m_mm": np.sqrt(84 / 4),
-        "relative_rmse_reduction_percent": 0,
-    }
-    assert metrics["near_artifacts"] == pytest.approx(near)
-    assert metrics["away_from_artifacts"] == pytest.approx(away)
+def test_dilation_counts_prior_events_when_scoring_starts() -> None:
+    events = np.zeros((2, 8), dtype=bool)
+    events[0, [0, 4]] = True
+    events[1, 5] = True
+    near = dilate_events(events, 2)[:, 2:]
+    np.testing.assert_array_equal(np.flatnonzero(near[0]), [0, 2, 3, 4])
+    np.testing.assert_array_equal(np.flatnonzero(near[1]), [3, 4, 5])
 
 
-def test_metrics_handle_empty_regions_and_undefined_values() -> None:
-    clean = np.ones((2, 3))
-    metrics = compute_metrics(clean, clean, clean, 0, np.zeros_like(clean, dtype=bool))
-    assert metrics["relative_rmse_reduction_percent"] is None
-    assert metrics["noisy_mean_pearson_r"] is None
-    assert metrics["denoised_mean_pearson_r"] is None
-    assert metrics["near_artifacts"] == {
-        "sample_fraction": 0,
-        "noisy_rmse_m_mm": None,
-        "denoised_rmse_m_mm": None,
-        "relative_rmse_reduction_percent": None,
-    }
-    assert metrics["away_from_artifacts"] == {
-        "sample_fraction": 1,
-        "noisy_rmse_m_mm": 0,
-        "denoised_rmse_m_mm": 0,
-        "relative_rmse_reduction_percent": None,
-    }
+def test_hrf_amplitude_error_fits_and_removes_polynomial_drift() -> None:
+    time = np.linspace(-1, 1, 80)
+    regressor = np.stack((np.exp(-20 * time**2), np.zeros_like(time)))
+    amplitude = np.array([75e-6, 0])
+    hrf = amplitude[:, None] * regressor
+    clean = hrf + 1e-5 * time**3
+    drift = 0.0004 + time * 1e-4 - time**2 * 2e-4
+    near = np.zeros_like(clean, dtype=bool)
+
+    perfect = score_simulated(clean + drift, clean, near, regressor, amplitude)
+    scaled = score_simulated(clean - 0.4 * hrf + drift, clean, near, regressor, amplitude)
+    assert perfect["hrf_amplitude_rmse_m_mm"] == pytest.approx(0, abs=1e-18)
+    assert scaled["hrf_amplitude_rmse_m_mm"] == pytest.approx(0.4 * amplitude[0])
+    assert scaled["hrf_amplitude_error_fraction"] == pytest.approx(0.4)
+    assert scaled["near_artifacts_rmse_m_mm"] is None

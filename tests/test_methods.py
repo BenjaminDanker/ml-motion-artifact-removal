@@ -16,8 +16,6 @@ def test_registry_contains_four_versions_with_the_same_preparation() -> None:
         "none_v1_uncorrected": False,
     }
     assert len({version.preparation for version in versions}) == 1
-    assert len({version.evaluation.skip_leading_samples for version in versions}) == 1
-    assert versions[0].evaluation.skip_leading_samples == 19
     assert all(version.preparation.preprocessing.apply_splinesg for version in versions)
     assert all(
         version.denoising.preprocessing.apply_splinesg == version.trainable

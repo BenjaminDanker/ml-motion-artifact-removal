@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, TypedDict
 
 from config import (
     DenoisingConfig,
-    EvaluationConfig,
     InferenceConfig,
     PreparationConfig,
     TrainingConfig,
@@ -66,7 +65,7 @@ class Version(ABC):
     family: str
     preparation: PreparationConfig = field(default_factory=PreparationConfig)
     training: TrainingConfig | None = None
-    evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
+    evaluation: InferenceConfig = field(default_factory=InferenceConfig)
     denoising: DenoisingConfig = field(default_factory=DenoisingConfig)
 
     @property
@@ -94,8 +93,12 @@ class Version(ABC):
         return self.processed_dir / "data_split.npz"
 
     @property
-    def denoised_test_file(self) -> Path:
-        return self.processed_dir / "denoised_test.npz"
+    def denoised_benchmark_file(self) -> Path:
+        return self.processed_dir / "denoised_benchmark.npz"
+
+    @property
+    def denoised_motion_file(self) -> Path:
+        return self.processed_dir / "denoised_benchmark_motion.npz"
 
     def require_checkpoint(self) -> None:
         """Name the training command if the checkpoint is missing."""
