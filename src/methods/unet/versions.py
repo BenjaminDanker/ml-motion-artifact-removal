@@ -80,4 +80,14 @@ VERSIONS = (
         TWO_DATASETS, name="unet_v9_long-cosine", windowed_inference=True,
         training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
     ),
+    replace(
+        TWO_DATASETS, name="unet_v10_hbo-hbr-long", input_mode="hbo-hbr",
+        windowed_inference=True,
+        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v11_tddr-first-long", input_mode="tddr-first",
+        windowed_inference=True,
+        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
 )

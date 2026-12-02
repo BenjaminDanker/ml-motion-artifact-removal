@@ -45,7 +45,12 @@ class VersionRegistry:
     def lookup(self, name: str) -> Version:
         if name in self._versions:
             return self._versions[name]
-        matches = [key for key in self._versions if name and key.startswith(name)]
+        # A prefix may not stop inside a version number: unet_v1 is not unet_v10.
+        matches = [
+            key for key in self._versions
+            if name and key.startswith(name)
+            and not (name[-1].isdigit() and key[len(name):][:1].isdigit())
+        ]
         if len(matches) == 1:
             return self._versions[matches[0]]
         if matches:

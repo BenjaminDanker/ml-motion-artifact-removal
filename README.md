@@ -33,6 +33,7 @@ significant change from the previous version.
 | `lstm_v6_tddr-input` | A bidirectional LSTM that uses noisy and TDDR-corrected inputs |
 | `lstm_v7_hbo-hbr` | The two-dataset LSTM that corrects HbO and HbR together per channel |
 | `lstm_v8_long-cosine` | The two-dataset LSTM with 72,000 steps and a warm-up and cosine learning-rate schedule |
+| `lstm_v9_hbo-hbr-long` | `lstm_v7_hbo-hbr` trained with the `lstm_v8_long-cosine` schedule |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
 | `unet_v3_real-artifacts` | The two-dataset U-Net trained with a mix of synthetic and recorded artifacts |
@@ -42,6 +43,8 @@ significant change from the previous version.
 | `unet_v7_hbo-hbr` | A two-dataset windowed U-Net that corrects HbO and HbR together per channel |
 | `unet_v8_transformer-bottleneck` | A windowed U-Net with two transformer layers over time at the bottleneck |
 | `unet_v9_long-cosine` | A two-dataset windowed U-Net with 72,000 steps and a warm-up and cosine learning-rate schedule |
+| `unet_v10_hbo-hbr-long` | `unet_v7_hbo-hbr` trained with the `unet_v9_long-cosine` schedule |
+| `unet_v11_tddr-first-long` | `unet_v5_tddr-first` trained with the `unet_v9_long-cosine` schedule |
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |

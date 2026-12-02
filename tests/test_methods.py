@@ -23,6 +23,7 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "lstm_v6_tddr-input": True,
         "lstm_v7_hbo-hbr": True,
         "lstm_v8_long-cosine": True,
+        "lstm_v9_hbo-hbr-long": True,
         "unet_v1_residual-60s": True,
         "unet_v2_two-datasets": True,
         "unet_v3_real-artifacts": True,
@@ -32,6 +33,8 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "unet_v7_hbo-hbr": True,
         "unet_v8_transformer-bottleneck": True,
         "unet_v9_long-cosine": True,
+        "unet_v10_hbo-hbr-long": True,
+        "unet_v11_tddr-first-long": True,
         "mcunet_v1_channel-attention": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
@@ -137,6 +140,11 @@ def test_registry_uses_exact_names_or_unambiguous_prefixes() -> None:
     for error in (ambiguous, unknown):
         assert "Known versions" in str(error.value)
         assert first.name in str(error.value) and second.name in str(error.value)
+
+
+def test_registry_prefix_does_not_stop_inside_a_version_number() -> None:
+    assert REGISTRY.lookup("unet_v1").name == "unet_v1_residual-60s"
+    assert REGISTRY.lookup("unet_v10").name == "unet_v10_hbo-hbr-long"
 
 
 @pytest.mark.parametrize("name", ["tddr_v1", "splinesg_v1", "none_v1"])

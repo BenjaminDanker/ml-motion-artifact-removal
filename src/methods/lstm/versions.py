@@ -97,4 +97,8 @@ VERSIONS = (
         TWO_DATASETS, name="lstm_v8_long-cosine",
         training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
     ),
+    replace(
+        TWO_DATASETS, name="lstm_v9_hbo-hbr-long", input_mode="hbo-hbr",
+        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
 )
