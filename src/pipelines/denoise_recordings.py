@@ -10,7 +10,7 @@ import numpy as np
 from methods.base import Denoiser, Version
 from preprocessing.hbo_conversion import (
     RecordingTooShortError,
-    convert_recording_to_hbo,
+    convert_recording_to_hemoglobin,
 )
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 from visualization.plots import plot_recording_denoising
@@ -52,7 +52,7 @@ def main(
     for path in recordings:
         recording_start = perf_counter()
         try:
-            converted = convert_recording_to_hbo(path, config.preprocessing)
+            converted = convert_recording_to_hemoglobin(path, config.preprocessing)
         except RecordingTooShortError as error:
             print(f"Skipped {path}: {error}")
             continue
@@ -60,7 +60,7 @@ def main(
             print(f"Skipped {path}: no channels survived preprocessing.")
             continue
 
-        source_time, hbo, channel_labels = converted
+        source_time, channel_labels = converted.time, converted.channel_labels
         sampling_rate_hz = target_rate
         if sampling_rate_hz is None:
             sampling_rate_hz = (source_time.size - 1) / source_time[-1]
@@ -82,8 +82,13 @@ def main(
                 f"and would write to the same output in {output_dir}."
             )
 
-        preprocessed_hbo = interpolate_hbo(source_time, hbo, time)
-        denoised_hbo = method.denoise(preprocessed_hbo.T, sampling_rate_hz).T
+        preprocessed_hbo = interpolate_hbo(source_time, converted.hbo, time)
+        preprocessed_hbr = interpolate_hbo(source_time, converted.hbr, time)
+        corrected, _ = method.denoise_run(
+            preprocessed_hbo.T.copy(), preprocessed_hbr.T, channel_labels,
+            sampling_rate_hz,
+        )
+        denoised_hbo = corrected.T
 
         output_dir.mkdir(parents=True, exist_ok=True)
         output = output_dir / f"{path.stem}_denoised.npz"

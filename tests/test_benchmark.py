@@ -89,7 +89,7 @@ def test_compare_rejects_mismatched_benchmarks_or_inputs(
 
 
 @pytest.mark.parametrize("args, expected, benchmark", [
-    ([], [], "benchmark_v2"),
+    ([], [], "benchmark_v3"),
     (
         ["tddr_v1", "--benchmark", "benchmark_v1", "none_v1"],
         ["tddr_v1_cedalion", "none_v1_uncorrected"], "benchmark_v1",

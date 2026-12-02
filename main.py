@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 
 def main() -> None:
-    from benchmark.settings import BENCHMARKS, BENCHMARK_V2
+    from benchmark.settings import BENCHMARKS, BENCHMARK_V3
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -19,7 +19,7 @@ def main() -> None:
     parser.add_argument(
         "--benchmark",
         choices=BENCHMARKS,
-        help=f"benchmark for evaluate, compare, or all (default {BENCHMARK_V2.name})",
+        help=f"benchmark for evaluate, compare, or all (default {BENCHMARK_V3.name})",
     )
     parser.add_argument(
         "version",
@@ -58,7 +58,7 @@ def main() -> None:
 
     from methods.registry import REGISTRY
 
-    benchmark = BENCHMARKS[args.benchmark] if args.benchmark else BENCHMARK_V2
+    benchmark = BENCHMARKS[args.benchmark] if args.benchmark else BENCHMARK_V3
     if stage == "list":
         from pipelines import list_versions
 

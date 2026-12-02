@@ -5,11 +5,11 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config
 from config import PreprocessingConfig
 from datasets import ds005929, ds007420
 from datasets.bids import RunPath, events_path
-from preprocessing.hbo_conversion import convert_recording_to_hbo
+from preprocessing.hbo_conversion import convert_recording_to_hemoglobin
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 
 
@@ -33,6 +33,12 @@ class MotionRecording:
     onsets: np.ndarray
     movement: np.ndarray
     quiet: np.ndarray
+
+
+@dataclass(frozen=True)
+class ChromophoreMotionRecording(MotionRecording):
+    reference_hbr: np.ndarray
+    preprocessed_hbr: np.ndarray
 
 
 def find_motion_runs(config: BenchmarkConfig) -> list[MotionRun]:
@@ -89,24 +95,25 @@ def load_motion_recording(
     """Preprocess the full recording for the reference and the method input."""
     path = run.recording_path
     reader = ds005929.read_recording if run.dataset == ds005929.NAME else None
-    reference = convert_recording_to_hbo(
+    reference = convert_recording_to_hemoglobin(
         path, config.motion_reference_preprocessing, reader=reader
     )
     if preprocessing == config.motion_reference_preprocessing:
         preprocessed = reference
     else:
-        preprocessed = convert_recording_to_hbo(path, preprocessing, reader=reader)
+        preprocessed = convert_recording_to_hemoglobin(
+            path, preprocessing, reader=reader
+        )
     if reference is None or preprocessed is None:
         raise ValueError(f"No channels survived benchmark preprocessing in {path}.")
 
-    reference_time, reference_hbo, labels = reference
-    input_time, input_hbo, input_labels = preprocessed
-    if not np.array_equal(labels, input_labels):
+    labels = reference.channel_labels
+    if not np.array_equal(labels, preprocessed.channel_labels):
         raise ValueError(
             f"Benchmark reference and method channel labels differ in {path}."
         )
 
-    time = uniform_time_grid(reference_time[-1], config.sampling_rate_hz)
+    time = uniform_time_grid(reference.time[-1], config.sampling_rate_hz)
     if run.dataset == ds005929.NAME:
         onsets, durations = ds005929.movement_events(run.events_path)
         movement, quiet = movement_masks(
@@ -118,12 +125,19 @@ def load_motion_recording(
         movement, quiet = movement_masks(
             time, onsets, config.motion_window_sec, config.quiet_margin_sec
         )
-    return MotionRecording(
+    values = (
         time,
         labels,
-        interpolate_hbo(reference_time, reference_hbo, time).T,
-        interpolate_hbo(input_time, input_hbo, time).T,
+        interpolate_hbo(reference.time, reference.hbo, time).T,
+        interpolate_hbo(preprocessed.time, preprocessed.hbo, time).T,
         onsets,
         movement,
         quiet,
     )
+    if isinstance(config, BenchmarkV3Config):
+        return ChromophoreMotionRecording(
+            *values,
+            interpolate_hbo(reference.time, reference.hbr, time).T,
+            interpolate_hbo(preprocessed.time, preprocessed.hbr, time).T,
+        )
+    return MotionRecording(*values)

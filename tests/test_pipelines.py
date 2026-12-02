@@ -387,7 +387,7 @@ def test_evaluate_rejects_checkpoint_sampling_rate_mismatch(
     split = load_split(prepared_lstm.data_split_file)
     save_checkpoint(prepared_lstm, rate=8, window=4, train_subjects=split.train_subjects.tolist())
 
-    with pytest.raises(ValueError, match="checkpoint expects 8 Hz, but benchmark_v2 uses"):
+    with pytest.raises(ValueError, match="checkpoint expects 8 Hz, but benchmark_v3 uses"):
         evaluate_denoiser.main(prepared_lstm)
 
 

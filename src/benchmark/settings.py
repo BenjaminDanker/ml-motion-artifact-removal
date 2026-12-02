@@ -9,6 +9,7 @@ from config import CLASSICAL_DENOISING, PathsConfig, PreprocessingConfig
 from datasets import ds005929, ds006377, ds007420
 from datasets.bids import subject_numbers
 from simulation.randomized import RandomizedSimulationConfig
+from simulation.run import RunSimulationConfig
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,17 @@ class BenchmarkV2Config(BenchmarkConfig):
         return super().test_subjects(dataset, root)
 
 
+@dataclass(frozen=True)
+class BenchmarkV3Config(BenchmarkV2Config):
+    name: str = "benchmark_v3"
+    simulation: RunSimulationConfig = field(default_factory=lambda: RunSimulationConfig(
+        hbr_hrf=True, chromophore_artifacts=True, shared_motion=True,
+    ))
+
+
 BENCHMARK_V1 = BenchmarkConfig()
 BENCHMARK_V2 = BenchmarkV2Config()
-BENCHMARKS = {config.name: config for config in (BENCHMARK_V1, BENCHMARK_V2)}
+BENCHMARK_V3 = BenchmarkV3Config()
+BENCHMARKS = {
+    config.name: config for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3)
+}

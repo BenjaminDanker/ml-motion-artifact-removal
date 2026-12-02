@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from benchmark.settings import BENCHMARK_V2, BenchmarkConfig
+from benchmark.settings import BENCHMARK_V2, BenchmarkConfig, BenchmarkV2Config
 from datasets import ds007420
 from methods.base import Version
 from methods.sequence import SequenceVersion
@@ -21,7 +21,7 @@ def check_prepared_split(
         root = paths.dataset_root(name)
         subjects = (*subset.train_subjects, *subset.validation_subjects)
         benchmark.check_split(root, subjects, name)
-        if name != ds007420.NAME and benchmark.name != BENCHMARK_V2.name:
+        if name != ds007420.NAME and not isinstance(benchmark, BenchmarkV2Config):
             BENCHMARK_V2.check_split(root, subjects, name)
 
 

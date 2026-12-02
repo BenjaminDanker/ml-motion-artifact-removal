@@ -10,17 +10,18 @@ import pytest
 
 import main as cli
 from benchmark import simulated
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2, BenchmarkConfig
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BenchmarkConfig
 from datasets import ds005929, ds006377, ds007420
 from datasets.bids import events_path
-from methods.base import Version
+from methods.base import Denoiser, Version
 from pipelines import compare_evaluations, evaluate_denoiser
 from training.splits import split_ds006377
 
 
-def test_benchmark_v2_builds_caches_and_reports_both_parts(
+@pytest.fixture
+def benchmark_inputs(
     version_at: Callable[[str], Version], write_run: Callable[..., Path],
-) -> None:
+) -> tuple[Version, int, Path]:
     version = version_at("none_v1")
     paths = version.preparation.paths
     rest_root = paths.dataset_root(ds006377.NAME)
@@ -52,7 +53,14 @@ def test_benchmark_v2_builds_caches_and_reports_both_parts(
             if "Pos" in key:
                 values[...] = values[...] / 10
     events_path(new_motion).write_text("onset\tduration\ttrial_type\n12\t10\tNod\n")
+    return version, subject, rest
 
+
+def test_benchmark_v2_builds_caches_and_reports_both_parts(
+    benchmark_inputs: tuple[Version, int, Path],
+) -> None:
+    version, subject, rest = benchmark_inputs
+    paths = version.preparation.paths
     benchmark = replace(
         BENCHMARK_V2, paths=paths, subjects=(subject,), sampling_rate_hz=8
     )
@@ -102,7 +110,7 @@ def test_benchmark_v2_builds_caches_and_reports_both_parts(
                 output[f"run_{index}_denoised_signals"], data.noisy_signals
             )
 
-    compare_evaluations.main(results_root=paths.results_root)
+    compare_evaluations.main(results_root=paths.results_root, benchmark=benchmark.name)
     table = (paths.results_root / "comparison_benchmark_v2.md").read_text()
     for heading in (
         "Simulated · ds006377", "Simulated · ds007420",
@@ -130,8 +138,89 @@ def test_benchmark_v2_builds_caches_and_reports_both_parts(
     assert changed[1][1].time.size < groups[1][1].time.size
 
 
+def test_benchmark_v3_caches_full_runs_and_scores_hbr(
+    benchmark_inputs: tuple[Version, int, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version, subject, rest = benchmark_inputs
+    paths = version.preparation.paths
+    config = replace(BENCHMARK_V3, paths=paths, subjects=(subject,), sampling_rate_hz=8)
+    groups, cache = simulated.load_simulated_benchmark(config)
+    assert isinstance(groups, list)
+    assert cache.parent.name == "benchmark_v3"
+    for (_, run), (channels, samples) in zip(groups, [(2, 223), (2, 175)], strict=True):
+        assert isinstance(run, simulated.SimulatedRunBenchmark)
+        assert run.noisy_signals.shape == run.noisy_hbr.shape == (channels, samples)
+        np.testing.assert_array_equal(run.channel_labels, ["S1D1", "S2D1"])
+        np.testing.assert_array_equal(run.subject_numbers, [subject, subject])
+        assert np.any(run.hbr_hrf_amplitudes < 0)
+
+    with monkeypatch.context() as patch:
+        def unexpected_build(*args: object, **kwargs: object) -> None:
+            pytest.fail("A warm v3 cache should skip preprocessing and simulation.")
+
+        patch.setattr(simulated, "load_resting_state_runs", unexpected_build)
+        restored, same_cache = simulated.load_simulated_benchmark(config)
+    assert cache == same_cache
+    assert isinstance(restored, list)
+    for (dataset, expected), (saved_dataset, actual) in zip(
+        groups, restored, strict=True
+    ):
+        assert dataset == saved_dataset
+        for name, values in vars(expected).items():
+            np.testing.assert_array_equal(getattr(actual, name), values)
+
+    calls = []
+
+    class RunDenoiser(Denoiser):
+        def denoise(
+            self, signals: np.ndarray, sampling_rate_hz: float,
+            *, signal_seconds: list[float] | None = None,
+        ) -> np.ndarray:
+            pytest.fail("v3 should use the run-level API.")
+
+        def denoise_run(
+            self, hbo: np.ndarray, hbr: np.ndarray, channel_labels: np.ndarray,
+            sampling_rate_hz: float, *, signal_seconds: list[float] | None = None,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            assert sampling_rate_hz == 8
+            assert hbo.shape == hbr.shape and hbo.shape[0] == 2
+            np.testing.assert_array_equal(channel_labels, ["S1D1", "S2D1"])
+            assert not np.array_equal(hbo, hbr)
+            calls.append(hbo.shape[1])
+            return hbo, hbr
+
+    monkeypatch.setattr(type(version), "load", lambda self, config: RunDenoiser())
+    evaluate_denoiser.main(version, config)
+    assert len(calls) == 4
+    assert calls[:2] == [223, 175]
+    report = json.loads((version.results_dir / "evaluation_benchmark_v3.json").read_text())
+    metrics = report["metrics"]
+    assert report["benchmark_inputs"]["simulated"] == cache.stem
+    for part in ("simulated", "simulated_hbr", "real_motion"):
+        assert metrics[part]["output"] == metrics[part]["uncorrected"]
+        assert len(metrics[part]["per_dataset"]) == 2
+        assert len(metrics[part]["per_subject"]) == 2
+    assert metrics["simulated_hbr"]["output"]["hrf_amplitude_rmse_m_mm"] is not None
+    with np.load(version.processed_dir / "denoised_benchmark_v3.npz") as output:
+        np.testing.assert_array_equal(output["run_0_denoised_hbr"], groups[0][1].noisy_hbr)
+    with np.load(version.processed_dir / "denoised_motion_benchmark_v3.npz") as output:
+        np.testing.assert_array_equal(
+            output["run_0_preprocessed_hbr"], output["run_0_denoised_hbr"]
+        )
+    compare_evaluations.main(results_root=paths.results_root)
+    table = (paths.results_root / "comparison_benchmark_v3.md").read_text()
+    assert "HbR" not in table
+
+    events_path(rest).write_text("onset\n3\n24.5\n")
+    _, changed_cache = simulated.load_simulated_benchmark(config)
+    assert changed_cache != cache
+
+
 @pytest.mark.parametrize(("options", "expected"), [
-    ([], "benchmark_v2"), (["--benchmark", "benchmark_v1"], "benchmark_v1"),
+    ([], "benchmark_v3"),
+    (["--benchmark", "benchmark_v1"], "benchmark_v1"),
+    (["--benchmark", "benchmark_v2"], "benchmark_v2"),
+    (["--benchmark", "benchmark_v3"], "benchmark_v3"),
 ])
 def test_evaluate_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, options: list[str], expected: str,
@@ -145,3 +234,19 @@ def test_evaluate_cli_selects_benchmark(
     monkeypatch.setattr(sys, "argv", ["main.py", "evaluate", "none_v1", *options])
     cli.main()
     assert calls == [("none_v1_uncorrected", expected)]
+
+
+@pytest.mark.parametrize("name", [None, "benchmark_v1", "benchmark_v2", "benchmark_v3"])
+def test_compare_cli_selects_benchmark(
+    monkeypatch: pytest.MonkeyPatch, name: str | None,
+) -> None:
+    calls = []
+
+    def compare(versions: list[str], *, benchmark: str) -> None:
+        calls.append((versions, benchmark))
+
+    options = ["--benchmark", name] if name is not None else []
+    monkeypatch.setattr(compare_evaluations, "main", compare)
+    monkeypatch.setattr(sys, "argv", ["main.py", "compare", "none_v1", *options])
+    cli.main()
+    assert calls == [(["none_v1_uncorrected"], name or "benchmark_v3")]

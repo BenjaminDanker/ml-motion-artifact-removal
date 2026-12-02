@@ -51,6 +51,18 @@ class Denoiser(ABC):
     ) -> np.ndarray:
         """Return corrected signals of the same shape and optionally time each row."""
 
+    def denoise_run(
+        self,
+        hbo: np.ndarray,
+        hbr: np.ndarray,
+        channel_labels: np.ndarray,
+        sampling_rate_hz: float,
+        *,
+        signal_seconds: list[float] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Correct a run in (channels, samples) order and optionally return HbR."""
+        return self.denoise(hbo, sampling_rate_hz, signal_seconds=signal_seconds), None
+
 
 class TrainingResult(TypedDict):
     """Training losses, timings and device for the training report."""

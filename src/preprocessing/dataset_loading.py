@@ -10,18 +10,22 @@ import numpy as np
 from config import PreprocessingConfig
 from datasets import ds006377, ds007420
 from datasets.bids import RunPath, events_path
-from preprocessing.hbo_conversion import convert_run_to_hbo
+from preprocessing.hbo_conversion import convert_run_to_hemoglobin
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 
 
 @dataclass(frozen=True)
 class RestingRun:
-    """Time in seconds and HbO in M·mm with shape (samples, channels)."""
+    """Time in seconds and hemoglobin in M·mm (samples, channels)."""
 
     subject_number: int
     run_number: int
     time: np.ndarray
     hbo: np.ndarray
+    hbr: np.ndarray | None = None
+    channel_labels: np.ndarray | None = None
+    wavelengths: np.ndarray | None = None
+    dataset: str | None = None
 
 
 def rest_run_paths(
@@ -95,7 +99,11 @@ def align_runs(
     for run in runs:
         source_time = run.time - run.time[0]
         hbo = interpolate_hbo(source_time, run.hbo, time)
-        aligned.append(replace(run, time=time, hbo=hbo))
+        hbr = (
+            interpolate_hbo(source_time, run.hbr, time)
+            if run.hbr is not None else None
+        )
+        aligned.append(replace(run, time=time, hbo=hbo, hbr=hbr))
     return aligned
 
 
@@ -107,6 +115,7 @@ def load_resting_state_runs(
     conversion_seconds: dict[tuple[int, int], float] | None = None,
     dataset: str = ds007420.NAME,
     preserve_lengths: bool = False,
+    include_hbr: bool = False,
 ) -> list[RestingRun]:
     """Convert runs and resample on a shared or per-run time grid."""
     paths = rest_run_paths(dataset, raw_data_dir, config, subjects)
@@ -121,14 +130,19 @@ def load_resting_state_runs(
     runs = []
     for subject, run, path in paths:
         start = perf_counter()
-        converted = convert_run_to_hbo(
+        converted = convert_run_to_hemoglobin(
             path, config, rest_block_sec=blocks.get(path), reader=reader
         )
         if conversion_seconds is not None:
             conversion_seconds[subject, run] = perf_counter() - start
         if converted is not None:
-            time, hbo = converted
-            runs.append(RestingRun(subject, run, time, hbo))
+            runs.append(RestingRun(
+                subject, run, converted.time, converted.hbo,
+                hbr=converted.hbr if include_hbr else None,
+                channel_labels=converted.channel_labels if include_hbr else None,
+                wavelengths=converted.wavelengths if include_hbr else None,
+                dataset=dataset if include_hbr else None,
+            ))
 
     if not runs:
         if dataset == ds007420.NAME:

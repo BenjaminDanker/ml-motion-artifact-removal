@@ -14,9 +14,17 @@ from benchmark.evaluation import (
     simulated_metrics,
 )
 from benchmark.inputs import grouped_input_id, input_id
-from benchmark.motion import find_motion_runs, load_motion_recording
-from benchmark.settings import BENCHMARK_V2, BenchmarkConfig, BenchmarkV2Config
-from benchmark.simulated import SimulatedBenchmark, load_simulated_benchmark
+from benchmark.motion import (
+    ChromophoreMotionRecording,
+    find_motion_runs,
+    load_motion_recording,
+)
+from benchmark.settings import BENCHMARK_V3, BenchmarkConfig, BenchmarkV2Config
+from benchmark.simulated import (
+    SimulatedBenchmark,
+    SimulatedRunBenchmark,
+    load_simulated_benchmark,
+)
 from datasets import ds007420
 from methods.base import Denoiser, Version
 from pipelines.benchmark_outputs import save_outputs
@@ -31,18 +39,31 @@ def _denoise(
     config: BenchmarkConfig,
     description: str,
     signal_seconds: list[float],
-) -> tuple[np.ndarray, float]:
+    run_input: tuple[np.ndarray, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, float]:
     rate = config.sampling_rate_hz
     minimum = max(method.minimum_samples(rate), config.skip_leading_samples + 2)
     if signals.shape[1] < minimum:
         raise ValueError(f"{description} needs at least {minimum} samples.")
     method_input = signals.copy()
-    start = perf_counter()
-    output = method.denoise(method_input, rate, signal_seconds=signal_seconds)
+    if run_input is None:
+        start = perf_counter()
+        output = method.denoise(method_input, rate, signal_seconds=signal_seconds)
+        output_hbr = None
+    else:
+        hbr, channel_labels = (array.copy() for array in run_input)
+        start = perf_counter()
+        output, output_hbr = method.denoise_run(
+            method_input, hbr, channel_labels, rate, signal_seconds=signal_seconds
+        )
     elapsed = perf_counter() - start
     if output.shape != signals.shape or not np.isfinite(output).all():
         raise ValueError(f"Expected finite output matching {description}.")
-    return output, elapsed
+    if output_hbr is not None and (
+        output_hbr.shape != signals.shape or not np.isfinite(output_hbr).all()
+    ):
+        raise ValueError(f"Expected finite HbR output matching {description}.")
+    return output, output_hbr, elapsed
 
 
 def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
@@ -85,7 +106,7 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
     return method
 
 
-def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
+def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
     """Denoise the benchmark, then write metrics and plot inputs."""
     start = perf_counter()
     method = _load_method(version, benchmark)
@@ -107,13 +128,18 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
 
     simulated_signal_seconds: list[float] = []
     denoised = []
+    denoised_hbr: dict[int, np.ndarray] = {}
     simulated_seconds = 0.0
-    for dataset, data in groups:
-        output, elapsed = _denoise(
+    for index, (dataset, data) in enumerate(groups):
+        output, output_hbr, elapsed = _denoise(
             method, data.noisy_signals, benchmark,
             f"The {dataset} simulated benchmark", simulated_signal_seconds,
+            (data.noisy_hbr, data.channel_labels)
+            if isinstance(data, SimulatedRunBenchmark) else None,
         )
         denoised.append(output)
+        if output_hbr is not None:
+            denoised_hbr[index] = output_hbr
         simulated_seconds += elapsed
     real_results: list[MotionResult] = []
     motion_signal_seconds: list[float] = []
@@ -122,15 +148,17 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
         recording = load_motion_recording(
             run, benchmark, version.denoising.preprocessing
         )
-        output, elapsed = _denoise(
+        output, output_hbr, elapsed = _denoise(
             method,
             recording.preprocessed,
             benchmark,
             str(run.recording_path),
             motion_signal_seconds,
+            (recording.preprocessed_hbr, recording.channel_labels)
+            if isinstance(recording, ChromophoreMotionRecording) else None,
         )
         motion_seconds += elapsed
-        real_results.append(MotionResult(run, recording, output))
+        real_results.append(MotionResult(run, recording, output, output_hbr))
 
     if isinstance(benchmark, BenchmarkV2Config):
         simulated_scores = simulated_group_metrics(groups, denoised, benchmark)
@@ -140,7 +168,12 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
         "simulated": simulated_scores,
         "real_motion": real_motion_metrics(real_results, benchmark),
     }
-    save_outputs(version, benchmark, groups, denoised, real_results)
+    if denoised_hbr and isinstance(benchmark, BenchmarkV2Config):
+        metrics["simulated_hbr"] = simulated_group_metrics(
+            [groups[index] for index in denoised_hbr],
+            list(denoised_hbr.values()), benchmark, hbr=True,
+        )
+    save_outputs(version, benchmark, groups, denoised, real_results, denoised_hbr)
     inference_seconds = simulated_seconds + motion_seconds
     signal_seconds = simulated_signal_seconds + motion_signal_seconds
     signal_count = sum(output.shape[0] for output in denoised)

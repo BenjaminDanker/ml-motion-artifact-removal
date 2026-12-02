@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 from benchmark.inputs import grouped_input_id, input_id
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config
 from datasets import ds006377, ds007420
 from preprocessing.dataset_loading import (
     RestingRun,
@@ -16,6 +16,7 @@ from preprocessing.dataset_loading import (
     rest_run_paths,
 )
 from simulation.randomized import RandomizedSimulation, simulate_randomized
+from simulation.run import simulate_run
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,15 @@ class SimulatedBenchmark(RandomizedSimulation):
     time: np.ndarray
     subject_numbers: np.ndarray
     run_numbers: np.ndarray
+
+
+@dataclass(frozen=True)
+class SimulatedRunBenchmark(SimulatedBenchmark):
+    channel_labels: np.ndarray
+    clean_hbr: np.ndarray
+    noisy_hbr: np.ndarray
+    hbr_hrf_regressors: np.ndarray
+    hbr_hrf_amplitudes: np.ndarray
 
 
 SimulatedGroups = list[tuple[str, SimulatedBenchmark]]
@@ -59,6 +69,32 @@ def _simulate_runs(
         run_numbers=np.repeat(
             [run.run_number for run in runs], [run.hbo.shape[1] for run in runs]
         ),
+    )
+
+
+def _simulate_run(
+    run: RestingRun, config: BenchmarkV3Config, rng: np.random.Generator,
+) -> SimulatedRunBenchmark:
+    if run.hbr is None or run.channel_labels is None or run.wavelengths is None:
+        raise ValueError("Benchmark v3 requires both chromophores and channel metadata.")
+    first, second = run.wavelengths
+    result = simulate_run(
+        run.hbo.T, config.sampling_rate_hz, rng, config.simulation,
+        background_hbr=run.hbr.T, wavelengths=(float(first), float(second)),
+    )
+    hbr = result.hbr
+    assert hbr is not None
+    channels = run.channel_labels.size
+    return SimulatedRunBenchmark(
+        **vars(result.hbo),
+        time=run.time,
+        subject_numbers=np.full(channels, run.subject_number),
+        run_numbers=np.full(channels, run.run_number),
+        channel_labels=run.channel_labels,
+        clean_hbr=hbr.clean_signals,
+        noisy_hbr=hbr.noisy_signals,
+        hbr_hrf_regressors=hbr.hrf_regressors,
+        hbr_hrf_amplitudes=hbr.hrf_amplitudes,
     )
 
 
@@ -112,12 +148,14 @@ def _load_simulated_groups(config: BenchmarkV2Config) -> tuple[SimulatedGroups, 
     }
     key = grouped_input_id(config, inputs)
     cache_file = config.paths.processed_root / config.name / f"simulated-{key}.npz"
+    both = isinstance(config, BenchmarkV3Config)
+    data_type = SimulatedRunBenchmark if both else SimulatedBenchmark
     if cache_file.is_file():
         with np.load(cache_file) as arrays:
             return [
-                (name, SimulatedBenchmark(**{
+                (name, data_type(**{
                     key: arrays[f"run_{index}_{key}"]
-                    for key in SimulatedBenchmark.__dataclass_fields__
+                    for key in data_type.__dataclass_fields__
                 }))
                 for index, name in enumerate(arrays["datasets"].tolist())
             ], cache_file
@@ -127,14 +165,17 @@ def _load_simulated_groups(config: BenchmarkV2Config) -> tuple[SimulatedGroups, 
     for name, root in roots.items():
         runs = load_resting_state_runs(
             root, preprocessing, subjects=subjects[name], dataset=name,
-            preserve_lengths=True,
+            preserve_lengths=True, include_hbr=both,
         )
         missing = sorted(set(subjects[name]) - {run.subject_number for run in runs})
         if missing:
             raise ValueError(
                 f"{config.name} is missing usable {name} rest data for {missing}."
             )
-        groups.extend((name, _simulate_runs([run], config, rng)) for run in runs)
+        if isinstance(config, BenchmarkV3Config):
+            groups.extend((name, _simulate_run(run, config, rng)) for run in runs)
+        else:
+            groups.extend((name, _simulate_runs([run], config, rng)) for run in runs)
     save_simulation_arrays(cache_file, simulation_group_arrays(groups))
     return groups, cache_file
 

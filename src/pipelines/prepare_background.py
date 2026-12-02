@@ -33,6 +33,7 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
     rate = version.background_sampling_rate_hz
     preprocessing = replace(config.preprocessing, target_sampling_rate_hz=rate)
     rows, subject_numbers, row_datasets = [], [], []
+    hbr_rows, run_numbers, channel_labels, wavelengths = [], [], [], []
     splits: dict[str, SignalSplit] = {}
     report_datasets = {}
     for name in datasets:
@@ -47,9 +48,11 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
         use_cache = cache_file.is_file() and not config.rerun_preprocessing
         if use_cache:
             runs = load_hbo_cache(cache_file)
-        else:
+            use_cache = all(run.hbr is not None for run in runs)
+        if not use_cache:
             runs = load_resting_state_runs(
-                root, preprocessing, dataset=name, preserve_lengths=True
+                root, preprocessing, dataset=name, preserve_lengths=True,
+                include_hbr=True,
             )
             save_hbo_cache(cache_file, runs)
 
@@ -72,6 +75,14 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
         subject_numbers.extend(subjects)
         row_datasets.extend([name] * subjects.size)
         rows.extend(row for run in runs for row in run.hbo.T)
+        hbr_rows.extend(row for run in runs for row in run.hbr.T)
+        run_numbers.extend(
+            run.run_number for run in runs for _ in range(run.hbo.shape[1])
+        )
+        channel_labels.extend(label for run in runs for label in run.channel_labels)
+        wavelengths.extend(
+            run.wavelengths for run in runs for _ in range(run.hbo.shape[1])
+        )
 
     check_prepared_split(version, splits, benchmark)
     banks = version.load_artifact_banks(splits, prepare=True)
@@ -81,6 +92,10 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
         np.array(subject_numbers),
         np.array(row_datasets),
         rate,
+        hbr=np.concatenate(hbr_rows),
+        run_numbers=np.array(run_numbers),
+        channel_labels=np.array(channel_labels),
+        wavelengths=np.array(wavelengths),
     )
     save_background(background, version.training_data_file)
     save_split(splits, version.data_split_file)

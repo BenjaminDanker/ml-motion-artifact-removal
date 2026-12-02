@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from methods.base import Version
+from methods.none.versions import IdentityDenoiser
 from pipelines import denoise_recordings
 from preprocessing import hbo_conversion
 
@@ -123,7 +124,7 @@ def test_denoise_rejects_an_unsupported_target_rate_before_preprocessing(
         pytest.fail("An unsupported target rate should be rejected before conversion.")
 
     monkeypatch.setattr(
-        denoise_recordings, "convert_recording_to_hbo", unexpected_conversion
+        denoise_recordings, "convert_recording_to_hemoglobin", unexpected_conversion
     )
     with pytest.raises(
         ValueError, match=f"{version.name}: .*cannot correct signals sampled at 4 Hz"
@@ -141,6 +142,8 @@ def test_uncorrected_recording_uses_low_pass_only(
     version = version_at("none_v1")
     path = write_run(tmp_path / "recording.snirf", has_stim=False, sampling_rate=12)
     output_dir = tmp_path / "custom-output"
+    run_denoise = IdentityDenoiser.denoise_run
+    calls = []
 
     def unexpected_spline(*args: object, **kwargs: object) -> None:
         pytest.fail("Uncorrected denoising must skip SplineSG preprocessing.")
@@ -148,7 +151,19 @@ def test_uncorrected_recording_uses_low_pass_only(
     monkeypatch.setattr(
         hbo_conversion.motion_correct, "motion_correct_splineSG", unexpected_spline
     )
+
+    def capture_run(
+        method: IdentityDenoiser, hbo: np.ndarray, hbr: np.ndarray,
+        labels: np.ndarray, rate: float,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        assert hbo.shape == hbr.shape
+        assert not np.array_equal(hbo, hbr)
+        calls.append(labels.tolist())
+        return run_denoise(method, hbo, hbr, labels, rate)
+
+    monkeypatch.setattr(IdentityDenoiser, "denoise_run", capture_run)
     denoise_recordings.main(version, [path], output_dir)
+    assert calls == [["S1D1", "S2D1"]]
 
     with np.load(output_dir / "recording_denoised.npz") as result:
         assert result["sampling_rate_hz"] == 12
@@ -157,6 +172,23 @@ def test_uncorrected_recording_uses_low_pass_only(
         )
     assert (output_dir / "recording_denoised.png").is_file()
     assert not (version.results_dir / "denoised").exists()
+
+
+@pytest.mark.parametrize("name", ["none_v1", "tddr_v1", "wavelet_v1", "splinesg_v1"])
+def test_default_run_denoising_matches_row_interface(
+    name: str, version_at: Callable[[str], Version],
+) -> None:
+    hbo = np.random.default_rng(5).normal(size=(3, 240)) * 1e-4
+    version = version_at(name)
+    method = version.load(version.evaluation)
+    row_times, run_times = [], []
+    expected = method.denoise(hbo, 8, signal_seconds=row_times)
+    corrected, hbr = method.denoise_run(
+        hbo, -hbo, np.array(["S1D1", "S1D2", "S2D2"]), 8,
+        signal_seconds=run_times,
+    )
+    np.testing.assert_array_equal(corrected, expected)
+    assert hbr is None and len(row_times) == len(run_times) == len(hbo)
 
 
 @pytest.mark.parametrize(

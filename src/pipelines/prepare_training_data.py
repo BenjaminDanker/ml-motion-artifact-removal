@@ -34,11 +34,13 @@ def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     use_cache = not config.rerun_preprocessing and cache_file.is_file()
     if use_cache:
         runs = load_hbo_cache(cache_file)
-    else:
+        use_cache = all(run.hbr is not None for run in runs)
+    if not use_cache:
         runs = load_resting_state_runs(
             config.paths.raw_data_dir,
             preprocessing,
             conversion_seconds=conversion_seconds,
+            include_hbr=True,
         )
         save_hbo_cache(cache_file, runs)
     preprocessing_seconds = perf_counter() - start
@@ -62,7 +64,17 @@ def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     if isinstance(version, SequenceVersion):
         save_background(
             BackgroundSignals(
-                time, np.vstack([run.hbo.T for run in runs]), subject_numbers
+                time, np.vstack([run.hbo.T for run in runs]), subject_numbers,
+                hbr=np.vstack([run.hbr.T for run in runs]),
+                datasets=np.repeat(runs[0].dataset, subject_numbers.size),
+                run_numbers=np.repeat(
+                    [run.run_number for run in runs], [run.hbo.shape[1] for run in runs]
+                ),
+                channel_labels=np.concatenate([run.channel_labels for run in runs]),
+                wavelengths=np.repeat(
+                    [run.wavelengths for run in runs],
+                    [run.hbo.shape[1] for run in runs], axis=0,
+                ),
             ),
             version.training_data_file,
         )

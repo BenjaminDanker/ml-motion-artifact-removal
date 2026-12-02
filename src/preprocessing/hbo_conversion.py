@@ -1,7 +1,8 @@
-"""Convert fNIRS amplitudes to HbO with Cedalion."""
+"""Convert fNIRS amplitudes to hemoglobin with Cedalion."""
 
 import warnings
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,17 @@ from datasets import ds007420
 
 class RecordingTooShortError(ValueError):
     """The SNIRF recording has too few samples for HbO preprocessing."""
+
+
+@dataclass(frozen=True)
+class HemoglobinRecording:
+    """Sample times and both chromophores in M·mm (time, channel)."""
+
+    time: np.ndarray
+    hbo: np.ndarray
+    hbr: np.ndarray
+    channel_labels: np.ndarray
+    wavelengths: np.ndarray
 
 
 def _prune_channels(
@@ -57,16 +69,23 @@ def _load_amplitudes(
     return recording, amplitudes
 
 
-def _preprocess_hbo(
+def _preprocess_recording(
     recording: Recording,
     amplitudes: xr.DataArray,
     time: np.ndarray,
     config: PreprocessingConfig,
-) -> xr.DataArray | None:
+) -> HemoglobinRecording | None:
     amplitudes = amplitudes.assign_coords(time=("time", time, {"units": "s"}))
     geometry = recording.geo3d.pint.to("mm")
-    processed = preprocess_amplitudes(amplitudes, geometry, config)
-    return processed[1].pint.dequantify() if processed is not None else None
+    processed = preprocess_amplitudes(amplitudes, geometry, config, include_hbr=True)
+    if processed is None:
+        return None
+    _, hemoglobin = processed
+    values = hemoglobin.pint.dequantify()
+    return HemoglobinRecording(
+        time, values.sel(chromo="HbO").to_numpy(), values.sel(chromo="HbR").to_numpy(),
+        values.channel.to_numpy().astype(str), amplitudes.wavelength.to_numpy(),
+    )
 
 
 def convert_run_to_hbo(
@@ -75,6 +94,18 @@ def convert_run_to_hbo(
     reader: Callable[[Path], Recording] | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Return time from rest onset in seconds and active HbO in M·mm."""
+    converted = convert_run_to_hemoglobin(
+        run_path, config, rest_block_sec=rest_block_sec, reader=reader
+    )
+    return (converted.time, converted.hbo) if converted is not None else None
+
+
+def convert_run_to_hemoglobin(
+    run_path: Path, config: PreprocessingConfig = PreprocessingConfig(),
+    *, rest_block_sec: tuple[float, float] | None = None,
+    reader: Callable[[Path], Recording] | None = None,
+) -> HemoglobinRecording | None:
+    """Return both chromophores from the selected rest block."""
     recording, amplitudes = _load_amplitudes(run_path, reader)
     time = amplitudes.time.to_numpy()
     time_unit = units.Unit(recording.meta_data["TimeUnit"])
@@ -97,11 +128,10 @@ def convert_run_to_hbo(
         )
         return None
 
-    hbo = _preprocess_hbo(recording, amplitudes, time, config)
-    if hbo is None:
+    converted = _preprocess_recording(recording, amplitudes, time, config)
+    if converted is None:
         warnings.warn(f"No active channels in {run_path}; skipping run.", stacklevel=2)
-        return None
-    return time, hbo.to_numpy()
+    return converted
 
 
 def convert_recording_to_hbo(
@@ -112,6 +142,17 @@ def convert_recording_to_hbo(
 
     HbO has shape (time, channel). Return None if no channel survives.
     """
+    converted = convert_recording_to_hemoglobin(path, config, reader=reader)
+    if converted is None:
+        return None
+    return converted.time, converted.hbo, converted.channel_labels
+
+
+def convert_recording_to_hemoglobin(
+    path: Path, config: PreprocessingConfig = PreprocessingConfig(),
+    *, reader: Callable[[Path], Recording] | None = None,
+) -> HemoglobinRecording | None:
+    """Return both chromophores from the full recording."""
     recording, amplitudes = _load_amplitudes(path, reader)
     time = amplitudes.time.to_numpy()
     if time.size < 2:
@@ -123,7 +164,7 @@ def convert_recording_to_hbo(
         )
 
     try:
-        hbo = _preprocess_hbo(recording, amplitudes, time, config)
+        return _preprocess_recording(recording, amplitudes, time, config)
     except ValueError as error:
         # SciPy reports insufficient samples in the preprocessing filters.
         message = str(error)
@@ -132,18 +173,16 @@ def convert_recording_to_hbo(
                 "Too few samples for HbO preprocessing."
             ) from error
         raise
-    if hbo is None:
-        return None
-    return time, hbo.to_numpy(), hbo.channel.to_numpy().astype(str)
 
 
 def preprocess_amplitudes(
-    amplitudes: xr.DataArray, geometry: xr.DataArray, config: PreprocessingConfig
+    amplitudes: xr.DataArray, geometry: xr.DataArray, config: PreprocessingConfig,
+    *, include_hbr: bool = False,
 ) -> tuple[xr.DataArray, xr.DataArray] | None:
-    """Prune, convert to OD, motion-correct, filter and convert to HbO.
+    """Prune, convert to OD, motion-correct, filter and convert to hemoglobin.
 
-    Returns the filtered optical density and HbO in M·mm (time x channel) of
-    the channels that survive pruning, or None when no channel survives.
+    Return filtered OD and HbO in M·mm (time, channel). With HbR enabled,
+    return both chromophores (chromo, time, channel).
     """
     amplitudes = _prune_channels(amplitudes, geometry, config)
     if amplitudes.sizes["channel"] == 0:
@@ -180,8 +219,11 @@ def preprocess_amplitudes(
     )
     # Cedalion provides the Prahl extinction spectrum. Homer3 defaults to Wray.
     concentration = nirs.od2conc(corrected, geometry, dpf)
-    hbo = concentration.sel(chromo="HbO").transpose("time", "channel")
+    if include_hbr:
+        concentration = concentration.transpose("chromo", "time", "channel")
+    else:
+        concentration = concentration.sel(chromo="HbO").transpose("time", "channel")
     # With unit DPF, Cedalion divides by a reference 1 mm. Restore that length
     # to get the M·mm values used for the simulation amplitudes.
-    hbo = (hbo * units.mm).pint.to("M * mm")
-    return corrected, hbo
+    hemoglobin = (concentration * units.mm).pint.to("M * mm")
+    return corrected, hemoglobin

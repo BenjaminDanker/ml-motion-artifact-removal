@@ -17,6 +17,8 @@ from preprocessing.dataset_loading import (
     align_runs,
     load_resting_state_runs,
 )
+from preprocessing.hbo_cache import load_hbo_cache, save_hbo_cache
+from preprocessing.hemoglobin import od_to_hemoglobin_matrix
 
 
 @pytest.mark.parametrize("bad_wavelength", ["amplitude", "snr", "zero", "nan", "infinity"])
@@ -46,12 +48,67 @@ def test_crop_prune_and_keep_hbo(
 
     monkeypatch.setattr(hbo_conversion.nirs, "int2od", check_active_channels)
     monkeypatch.setattr(hbo_conversion.nirs, "od2conc", capture_concentration)
-    time, hbo = hbo_conversion.convert_run_to_hbo(path)
+    converted = hbo_conversion.convert_run_to_hemoglobin(path)
+    assert converted is not None
+    time, hbo = converted.time, converted.hbo
     np.testing.assert_array_equal(time, np.arange(1, 28 * 8) / 8)
     assert hbo.shape == (time.size, 1)
     assert np.isfinite(hbo).all()
     expected = concentrations[0].sel(chromo="HbO").transpose("time", "channel")
     np.testing.assert_allclose(hbo, expected.pint.dequantify().to_numpy() * 1e-6)
+    expected_hbr = concentrations[0].sel(chromo="HbR").transpose("time", "channel")
+    np.testing.assert_allclose(
+        converted.hbr, expected_hbr.pint.dequantify().to_numpy() * 1e-6,
+        rtol=1e-12, atol=0,
+    )
+    np.testing.assert_array_equal(converted.channel_labels, ["S1D1"])
+    np.testing.assert_array_equal(converted.wavelengths, [760, 850])
+
+
+def test_od_matrix_matches_cedalion_conversion(
+    tmp_path: Path, write_run: Callable[..., Path],
+) -> None:
+    recording = hbo_conversion.io.read_snirf(
+        write_run(tmp_path / "recording.snirf", has_stim=False)
+    )[0]
+    result = hbo_conversion.preprocess_amplitudes(
+        recording["amp"], recording.geo3d, PreprocessingConfig(), include_hbr=True
+    )
+    assert result is not None
+    od, concentrations = result
+    expected = np.einsum(
+        "cw,wts->cts", od_to_hemoglobin_matrix((760, 850)),
+        od.transpose("wavelength", "time", "channel").pint.dequantify().to_numpy(),
+    )
+    np.testing.assert_allclose(
+        concentrations.pint.dequantify().to_numpy(), expected, rtol=1e-12, atol=1e-20
+    )
+
+
+@pytest.mark.parametrize("preserve_lengths", [False, True])
+def test_hemoglobin_cache_preserves_run_membership_and_reads_legacy(
+    tmp_path: Path, write_run: Callable[..., Path], preserve_lengths: bool,
+) -> None:
+    for run, duration in ((1, 34), (2, 30)):
+        write_run(
+            tmp_path / f"sub-1/nirs/run-{run}_task-Rest_nirs.snirf",
+            duration=duration, has_stim=False,
+        )
+    path = tmp_path / "cache.npz"
+    legacy = load_resting_state_runs(tmp_path, preserve_lengths=preserve_lengths)
+    save_hbo_cache(path, legacy)
+    assert all(run.hbr is None for run in load_hbo_cache(path))
+    runs = load_resting_state_runs(
+        tmp_path, include_hbr=True, preserve_lengths=preserve_lengths
+    )
+    save_hbo_cache(path, runs)
+    for old, run, restored in zip(legacy, runs, load_hbo_cache(path), strict=True):
+        assert (restored.dataset, restored.subject_number, restored.run_number) == (
+            "ds007420", 1, run.run_number,
+        )
+        np.testing.assert_array_equal(restored.hbo, old.hbo)
+        for name in ("time", "hbo", "hbr", "channel_labels", "wavelengths"):
+            np.testing.assert_array_equal(getattr(restored, name), getattr(run, name))
 
 
 def test_load_runs_in_numeric_subject_order_and_aligns_them(

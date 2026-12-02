@@ -1,10 +1,10 @@
 # Motion artifact removal for fNIRS
 
-This project compares methods for removing motion artifacts from oxyhemoglobin
-(HbO) signals. Cedalion converts resting-state SNIRF recordings to HbO in M·mm
-using unit pathlength factors. Simulation adds canonical hemodynamic responses
-to resting HbO to form clean targets, then adds spikes and baseline shifts to
-form noisy inputs.
+This project compares methods for removing motion artifacts from fNIRS signals.
+Cedalion converts SNIRF recordings to oxygenated and deoxygenated hemoglobin
+(HbO and HbR) in M·mm using unit pathlength factors. Simulation adds canonical
+hemodynamic responses to resting signals to form clean targets, then adds spikes
+and baseline shifts to form noisy inputs.
 
 ## Setup
 
@@ -53,9 +53,9 @@ symlink. Keep the BIDS subject directories and event sidecars together.
 
 | Dataset directory | Inputs | Used for |
 | --- | --- | --- |
-| `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and both benchmarks |
-| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and `benchmark_v2` simulation |
-| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in `benchmark_v2` |
+| `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and all benchmarks |
+| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and v2/v3 simulation |
+| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2/v3 |
 
 ds007420 uses the first embedded stimulus as the rest block when present and
 the full run otherwise. ds006377 uses the interval between its first two
@@ -96,8 +96,9 @@ Use a full version name or an unambiguous prefix such as `lstm_v1`.
 `prepare` saves the training data and subject split. `train` fits versions
 that have their own training settings. It also accepts classical methods,
 the identity baseline, and `unet_v4_windowed`.
-`evaluate` and `compare` default to `benchmark_v2`. Pass
-`--benchmark benchmark_v1` to use the original benchmark. Learned versions
+`evaluate`, `compare`, and `all` default to `benchmark_v3`. Pass
+`--benchmark benchmark_v1` or `--benchmark benchmark_v2` to select an earlier
+benchmark. Learned versions
 need a checkpoint trained at the benchmark sampling rate from the current
 prepared split. `all` runs preparation and evaluation, with training in
 between for versions that fit their own weights. `compare` prints a Markdown
@@ -109,7 +110,8 @@ and requires matching benchmark inputs. It also reads existing
 also identifies windowed inference and shared checkpoints where applicable.
 
 Pass `denoise` one or more SNIRF files or folders. It searches folders
-recursively for `*.snirf` and preprocesses each whole recording.
+recursively for `*.snirf` and sends both preprocessed chromophores for each
+whole recording to the method's run-level interface.
 `lstm_v1_last-sample` uses SplineSG in preprocessing and passes through its
 first `window_size - 1` samples. The other methods use only the low-pass filter
 in preprocessing before their HbO correction. Learned versions run at their
@@ -119,7 +121,9 @@ channels or too few samples for preprocessing or correction. If the original LST
 checkpoint lacks a sampling rate, retrain with `uv run main.py train lstm_v1`.
 
 Version settings and default roots live in `src/config.py`. Preparation
-reuses a matching HbO cache by default. Set
+reuses a matching hemoglobin cache by default. Older HbO-only background caches
+remain readable, and the next preparation fills in HbR and the run metadata.
+Set
 `PreparationConfig.rerun_preprocessing` to `True` to rebuild it,
 for example after changing the raw files. Set `device` in the training
 or inference settings to `"cpu"` or `"cuda"` to force the device for a learned
@@ -247,7 +251,7 @@ pooled results, and per-subject results.
 
 ## benchmark_v2
 
-The default benchmark keeps the original metric definitions and sampling rate.
+The second benchmark keeps the original metric definitions and sampling rate.
 Its simulated part uses held-out ds007420 subjects 171 and 182 plus the
 ds006377 test subjects, with all surviving channels at their individual run
 lengths. A fixed seed drives the randomized simulation. Metrics operate on each
@@ -264,10 +268,48 @@ Reports include pooled metrics and results by dataset and subject. The
 comparison shows pooled results and separate tables for each dataset in each
 benchmark part.
 
+## benchmark_v3
+
+The third benchmark uses the same subjects, rest blocks, motion windows,
+sampling rate, and HbO metrics as v2. It simulates all surviving channels of
+each rest run together and provides HbO and HbR for both benchmark parts.
+Simulated inputs use a fixed seed and a cache keyed on the code, settings,
+and source inputs. When a method returns HbR, the evaluation JSON includes
+`metrics.simulated_hbr`, with the same pooled, per-dataset, and per-subject
+scores as HbO. Compare tables display HbO metrics.
+
+`simulate_run` in `src/simulation/run.py` enables HbR responses, two-wavelength
+motion, and shared events through separate options. The defaults reproduce the
+original HbO simulation. An HbR response uses the same onsets and canonical
+shape as HbO, a per-channel HbR/HbO amplitude ratio uniform from −0.5 to −0.2,
+and a per-channel delay uniform from 0 to 1 second by default.
+
+Each artifact draws optical density (OD) amplitudes `a` and `a*r`, with `r`
+log-uniform from 0.8 to 1.25. Let `C` be Cedalion's inverse Prahl extinction
+matrix for the recording's wavelengths in M·mm. With unit pathlength factors,
+the 1 mm reference length used in preprocessing cancels when the result is
+converted to M·mm. Equal OD changes therefore give HbO amplitude
+`a * (C[0,0] + C[0,1])`. Dividing the original log-uniform HbO amplitude
+bounds (5e-5 and 1e-3 M·mm) by `abs(C[0,0] + C[0,1])` gives the OD bounds.
+This recovers the original HbO amplitude distribution at ratio 1 before
+channel gains and filtering. V3 applies the v2 0.5 Hz filter to both
+chromophores. At sampling rates of 1 Hz or below, the sampled band is already
+within the low-pass band.
+
+A shared event draws one spike decay or shift ramp. Each channel has a 30%
+chance of zero gain. Otherwise its gain magnitude is log-uniform from 0.1 to
+1, its sign is positive with 70% probability, and its timing has 0–1 samples
+of jitter. A fraction `f` of events (30% by default) select a single channel
+uniformly. For `n` channels and a target per-channel event rate `λ`, the run
+draws each event type at rate `n*λ / ((1−f)*0.7*n + f)`. The denominator is the
+expected number of channels hit by each event. This preserves v2's mean rates
+of one spike per 30 seconds and one shift per 60 seconds on each channel.
+
 ## Outputs
 
 - `data/processed/hbo/<dataset-dir-name>-<preprocessing-id>.npz` contains
-  aligned HbO runs. The ID is a stable hash of the background preprocessing
+  aligned HbO and HbR runs with channel labels and wavelengths. The ID is a
+  stable hash of the background preprocessing
   settings, including the target rate. Versions with the same settings
   share this cache. The two-dataset versions share separate
   `<dataset>-ragged-<preprocessing-id>.npz` caches with each run's own time grid.
@@ -281,9 +323,11 @@ benchmark part.
 - `data/processed/<version>/training_pairs.npz` contains the clean and noisy
   matrices, boolean artifact event masks, and subject, run, and channel
   numbers for each row. Sequence versions save `background.npz` with the
-  preprocessed resting HbO rows and their subject numbers. The new sequence
-  versions store concatenated rows with sample offsets, dataset names, and
-  the common rate. `data_split.npz` records the training, validation, and test
+  preprocessed resting HbO and HbR rows and their dataset, subject, run,
+  channel labels, and wavelengths. The two-dataset versions store concatenated
+  rows with sample offsets and the common rate. Use `RaggedBackground.crop_run`
+  to slice all channels of a run over the same sample interval.
+  `data_split.npz` records the training, validation, and test
   subjects and row indices, grouped by dataset for the new versions.
 - `data/processed/<benchmark>/` caches the simulated benchmark by settings
   and raw resting files. Under `data/processed/<version>/`,
@@ -293,7 +337,9 @@ benchmark part.
   `run_1_*`, and so on. In both archives, HbO rows are signals or channels and
   columns are time samples. The second benchmark writes
   `denoised_benchmark_v2.npz` with simulated rows grouped by run and
-  `denoised_motion_benchmark_v2.npz` with motion predictions.
+  `denoised_motion_benchmark_v2.npz` with motion predictions. V3 uses the
+  corresponding `benchmark_v3` filenames and includes the HbR inputs and
+  simulated targets, plus corrected HbR when the method provides it.
 - `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
   `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
   Fixed-pair preparation also saves `example_simulated_run.png`. Versions that
@@ -325,7 +371,11 @@ split agrees with the checkpoint.
 
 For a new family, implement the `Version` and `Denoiser` interfaces in
 `src/methods/base.py`. The loaded denoiser takes rows of HbO in M·mm and a
-sampling rate and returns an array of the same shape. Learned versions
+sampling rate and returns an array of the same shape. V3 and the `denoise`
+stage call `denoise_run(hbo, hbr, channel_labels, sampling_rate_hz)` with both
+M·mm arrays in (channels, samples) order. It returns a pair containing corrected
+HbO and either corrected HbR or `None`. The default calls `denoise` on the HbO
+rows. V1 and v2 call `denoise` directly. Learned versions
 provide training settings and a training method that saves the checkpoint
 to the version's results directory. Import heavy dependencies inside the
 family's training or loading entry points, then add its `VERSIONS` to

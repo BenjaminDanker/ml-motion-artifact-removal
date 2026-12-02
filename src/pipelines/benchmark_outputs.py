@@ -16,6 +16,7 @@ def save_outputs(
     groups: SimulatedGroups,
     denoised: list[np.ndarray],
     motion: list[MotionResult],
+    denoised_hbr: dict[int, np.ndarray],
 ) -> None:
     """Save predictions and the two benchmark figures."""
     version.processed_dir.mkdir(parents=True, exist_ok=True)
@@ -33,6 +34,10 @@ def save_outputs(
             f"run_{index}_denoised_signals": output
             for index, output in enumerate(denoised)
         })
+        arrays.update({
+            f"run_{index}_denoised_hbr": output
+            for index, output in denoised_hbr.items()
+        })
     else:
         arrays = {**vars(groups[0][1]), "denoised_signals": denoised[0]}
     np.savez_compressed(
@@ -45,6 +50,8 @@ def save_outputs(
         for key, values in vars(result.recording).items():
             motion_arrays[f"run_{index}_{key}"] = values
         motion_arrays[f"run_{index}_denoised"] = result.denoised
+        if result.denoised_hbr is not None:
+            motion_arrays[f"run_{index}_denoised_hbr"] = result.denoised_hbr
     np.savez_compressed(
         motion_file,
         benchmark=config.name,

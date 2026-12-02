@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3
 from config import RESULTS_DIR
 
 MetricColumn = tuple[str, str, str, str]
@@ -83,7 +83,7 @@ def main(
     versions: Sequence[str] = (),
     results_root: Path = RESULTS_DIR,
     *,
-    benchmark: str = BENCHMARK_V2.name,
+    benchmark: str = BENCHMARK_V3.name,
 ) -> None:
     """Compare selected reports or discover all reports in the results root."""
     filename = f"evaluation_{benchmark}.json"

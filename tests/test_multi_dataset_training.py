@@ -114,6 +114,13 @@ def test_prepare_resamples_ragged_rows_and_shares_cache(
         runs = load_hbo_cache(Path(summary["hbo_cache_file"]))
         for run in runs:
             np.testing.assert_array_equal(run.time, np.arange(run.time.size) / 8)
+            hbo, hbr, labels, wavelengths = background.crop_run(
+                name, run.subject_number, run.run_number, 5, 10
+            )
+            np.testing.assert_array_equal(hbo, run.hbo[5:15].T)
+            np.testing.assert_array_equal(hbr, run.hbr[5:15].T)
+            np.testing.assert_array_equal(labels, run.channel_labels)
+            np.testing.assert_array_equal(wavelengths, run.wavelengths)
         indices = np.flatnonzero(background.datasets == name)
         for index, expected in zip(indices, (row for run in runs for row in run.hbo.T)):
             start, stop = background.offsets[index:index + 2]

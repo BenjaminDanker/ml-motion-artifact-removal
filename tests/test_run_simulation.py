@@ -1,0 +1,196 @@
+from dataclasses import replace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+from scipy.signal import butter, sosfiltfilt
+
+from preprocessing.hemoglobin import od_to_hemoglobin_matrix
+from simulation.randomized import simulate_randomized
+from simulation.run import RunSimulationConfig, simulate_run
+from simulation.run_motion import _event_channels
+
+
+def test_run_simulation_defaults_preserve_legacy_arrays_and_rng() -> None:
+    background = np.arange(1200).reshape(3, 400) * 1e-8
+    rng = np.random.default_rng(173)
+    legacy_rng = np.random.default_rng(173)
+    legacy = simulate_randomized(background, 8, legacy_rng)
+    result = simulate_run(background, 8, rng)
+    for name, expected in vars(legacy).items():
+        np.testing.assert_array_equal(getattr(result.hbo, name), expected)
+    assert rng.bit_generator.state == legacy_rng.bit_generator.state
+    assert result.hbr is None
+    # HbO artifacts without HbR ones would leave HbR looking perfectly clean.
+    with pytest.raises(ValueError, match="chromophore_artifacts"):
+        simulate_run(background, 8, np.random.default_rng(173), background_hbr=background)
+
+
+def test_hbr_hrf_has_a_per_row_ratio_and_delay() -> None:
+    rate = 8
+    hbo = np.zeros((256, 40 * rate))
+    hbr = np.full_like(hbo, 1e-5)
+    config = RunSimulationConfig(
+        hbr_hrf=True, hrf_free_fraction=0,
+        first_onset_range_sec=(2, 2), onset_spacing_range_sec=(50, 50),
+        spikes_per_second=0, shifts_per_second=0,
+    )
+    result = simulate_run(hbo, rate, np.random.default_rng(42), config, background_hbr=hbr)
+    assert result.hbr is not None
+    ratios = result.hbr.hrf_amplitudes / result.hbo.hrf_amplitudes
+    assert np.all((-0.5 <= ratios) & (ratios <= -0.2))
+    assert ratios.std() > 0.08
+    time = np.arange(hbo.shape[1]) / rate
+    first, second = (
+        item.hrf_regressors @ time / item.hrf_regressors.sum(axis=1)
+        for item in (result.hbo, result.hbr)
+    )
+    delays = second - first
+    assert np.all((0 <= delays) & (delays <= 1))
+    assert delays.std() > 0.25
+    np.testing.assert_allclose(
+        result.hbr.clean_signals - hbr,
+        result.hbr.hrf_amplitudes[:, None] * result.hbr.hrf_regressors,
+        atol=1e-21,
+    )
+    zero_delay = simulate_run(
+        hbo, rate, np.random.default_rng(42),
+        replace(config, hbr_delay_range_sec=(0, 0)), background_hbr=hbr,
+    )
+    assert zero_delay.hbr is not None
+    np.testing.assert_array_equal(
+        zero_delay.hbr.hrf_regressors, zero_delay.hbo.hrf_regressors
+    )
+
+
+@pytest.mark.parametrize("ratio", [0.85, 1, 1.2])
+def test_od_artifact_amplitudes_map_through_the_extinction_coefficients(
+    ratio: float,
+) -> None:
+    rate = 8
+    background = np.zeros((1000, 80))
+    config = RunSimulationConfig(
+        hrf_free_fraction=1, chromophore_artifacts=True,
+        artifact_lowpass_probability=0, shift_ramp_range_sec=(1 / rate, 1 / rate),
+        artifact_wavelength_ratio_range=(ratio, ratio), spikes_per_second=0,
+    )
+    rng = Mock(wraps=np.random.default_rng(20))
+    rng.poisson.side_effect = lambda mean: int(mean > 0)
+    wavelengths = (690, 830)
+    result = simulate_run(
+        background, rate, rng, config,
+        background_hbr=background, wavelengths=wavelengths,
+    )
+    assert result.hbr is not None
+    conversion = od_to_hemoglobin_matrix(wavelengths)
+    oxy, deoxy = conversion @ [1, ratio]
+    np.testing.assert_allclose(
+        result.hbr.noisy_signals, result.hbo.noisy_signals * (deoxy / oxy),
+        rtol=1e-13, atol=0,
+    )
+    peaks = abs(result.hbo.noisy_signals[:, -1])
+    unscaled = peaks[peaks != 0] * abs(conversion[0].sum() / oxy)
+    low, high = config.artifact_amplitude_range_m_mm
+    assert low <= unscaled.min() < 1.02 * low
+    assert 0.98 * high < unscaled.max() <= high
+    assert np.exp(np.log(unscaled).mean()) == pytest.approx((low * high) ** 0.5, rel=0.06)
+
+
+@pytest.mark.parametrize("local_fraction", [0, 0.3, 1])
+def test_run_event_rate_and_gains(local_fraction: float) -> None:
+    channels, per_channel = 31, 4000
+    config = RunSimulationConfig(
+        shared_motion=True, local_event_fraction=local_fraction,
+        shared_active_probability=0.7,
+    )
+    counts = np.zeros(channels, dtype=int)
+    sizes, shared_gains, local_gains = [], [], []
+    for rows, event_gains, jitter, shared in _event_channels(
+        channels, per_channel, config, np.random.default_rng(19)
+    ):
+        counts[rows] += 1
+        sizes.append(rows.size)
+        (shared_gains if shared else local_gains).extend(event_gains)
+        if shared and rows.size:
+            assert np.abs(event_gains).max() == 1
+        assert np.all((0 <= jitter) & (jitter <= 1))
+        assert shared or rows.size == 1
+    np.testing.assert_allclose(counts, per_channel, rtol=0.06)
+    if local_fraction == 0:
+        assert np.mean(sizes) / channels == pytest.approx(0.7, abs=0.01)
+    else:
+        assert np.mean(np.asarray(sizes) == 1) == pytest.approx(local_fraction, abs=0.02)
+    if local_gains:
+        assert set(np.abs(local_gains)) == {1.0}
+    if shared_gains:
+        values = np.asarray(shared_gains)
+        low, high = config.shared_gain_range
+        assert (values > 0).mean() == pytest.approx(
+            config.shared_positive_probability, abs=0.01
+        )
+        assert np.all((low <= abs(values)) & (abs(values) <= high))
+
+
+def test_shared_events_reach_every_channel_by_default() -> None:
+    config = RunSimulationConfig(shared_motion=True, local_event_fraction=0)
+    for rows, _, _, shared in _event_channels(9, 3, config, np.random.default_rng(2)):
+        assert shared and rows.size == 9
+
+
+@pytest.mark.parametrize("family", ["spike", "shift"])
+def test_shared_events_have_one_shape_and_at_most_one_sample_of_jitter(
+    family: str,
+) -> None:
+    background = np.zeros((60, 100))
+    rate = 8
+    config = RunSimulationConfig(
+        hrf_free_fraction=1, shared_motion=True, local_event_fraction=0,
+        shared_active_probability=0.5,
+        artifact_lowpass_probability=0, spikes_per_second=(family == "spike"),
+        shifts_per_second=(family == "shift"),
+    )
+    rng = Mock(wraps=np.random.default_rng(3))
+    rng.poisson.side_effect = lambda mean: int(mean > 0)
+    shared = simulate_run(background, rate, rng, config).hbo
+    active = shared.artifact_event_mask.any(axis=1)
+    assert 0 < active.sum() < len(active)
+    starts = shared.artifact_event_mask[active].argmax(axis=1)
+    assert np.ptp(starts) == 1
+    traces = abs(shared.noisy_signals[active])
+    for start in np.unique(starts):
+        selected = traces[starts == start]
+        normalized = selected / selected.max(axis=1, keepdims=True)
+        np.testing.assert_allclose(normalized, np.broadcast_to(normalized[0], selected.shape))
+
+    local = simulate_run(
+        background, rate, rng, replace(config, local_event_fraction=1)
+    ).hbo
+    assert local.artifact_event_mask.any(axis=1).sum() == 1
+
+
+def test_two_chromophore_motion_filters_both_and_accepts_slow_short_blocks() -> None:
+    background = np.zeros((12, 180))
+    config = RunSimulationConfig(
+        hrf_free_fraction=1, chromophore_artifacts=True, shared_motion=True,
+        artifact_lowpass_probability=0,
+    )
+    raw, filtered = (
+        simulate_run(
+            background, 8, np.random.default_rng(6), config_variant,
+            background_hbr=background,
+        )
+        for config_variant in (config, replace(config, artifact_lowpass_probability=1))
+    )
+    sos = butter(3, 0.5, fs=8, output="sos")
+    for chromophore in ("hbo", "hbr"):
+        noisy = getattr(raw, chromophore).noisy_signals
+        actual = getattr(filtered, chromophore).noisy_signals
+        np.testing.assert_allclose(actual, sosfiltfilt(sos, noisy), atol=1e-18)
+        assert not np.allclose(actual, noisy)
+    slow = simulate_run(
+        background[:, :1], 0.02, np.random.default_rng(5),
+        replace(config, hrf_free_fraction=0, hbr_hrf=True, artifact_lowpass_probability=1),
+        background_hbr=background[:, :1],
+    )
+    assert np.isfinite(slow.hbo.noisy_signals).all()
+    assert np.isfinite(slow.hbr.noisy_signals).all()

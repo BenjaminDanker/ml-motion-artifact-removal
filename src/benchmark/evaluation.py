@@ -9,7 +9,7 @@ from benchmark.motion import MotionRecording, MotionRun
 from benchmark.motion_metrics import motion_indicators, summarize_motion
 from benchmark.pooled_simulation import SimulationScores, pool_scores
 from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
-from benchmark.simulated import SimulatedBenchmark, SimulatedGroups
+from benchmark.simulated import SimulatedBenchmark, SimulatedGroups, SimulatedRunBenchmark
 from evaluation.metrics import dilate_events, score_simulated
 
 
@@ -18,6 +18,7 @@ class MotionResult:
     run: MotionRun
     recording: MotionRecording
     denoised: np.ndarray
+    denoised_hbr: np.ndarray | None = None
 
 
 def _grouped_metrics(
@@ -110,7 +111,8 @@ def real_motion_metrics(
 
 
 def simulated_group_metrics(
-    groups: SimulatedGroups, denoised: list[np.ndarray], config: BenchmarkV2Config
+    groups: SimulatedGroups, denoised: list[np.ndarray], config: BenchmarkV2Config,
+    *, hbr: bool = False,
 ) -> dict[str, object]:
     """Score each simulated signal on its own grid before pooling."""
     start = config.skip_leading_samples
@@ -121,12 +123,20 @@ def simulated_group_metrics(
         subjects.append(data.subject_numbers[0])
         datasets.append(name)
         near = dilate_events(data.artifact_event_mask, config.artifact_dilation_samples)
+        if hbr:
+            assert isinstance(data, SimulatedRunBenchmark)
+            noisy, clean = data.noisy_hbr, data.clean_hbr
+            # Keep the same GLM fit with a signed design and positive magnitudes.
+            regressors, amplitudes = -data.hbr_hrf_regressors, -data.hbr_hrf_amplitudes
+        else:
+            noisy, clean = data.noisy_signals, data.clean_signals
+            regressors, amplitudes = data.hrf_regressors, data.hrf_amplitudes
         for label, estimate in (
-            ("uncorrected", data.noisy_signals), ("output", output)
+            ("uncorrected", noisy), ("output", output)
         ):
             scores[label].append(SimulationScores.calculate(
-                estimate[:, start:], data.clean_signals[:, start:],
-                near[:, start:], data.hrf_regressors[:, start:], data.hrf_amplitudes,
+                estimate[:, start:], clean[:, start:],
+                near[:, start:], regressors[:, start:], amplitudes,
             ))
 
     def score(keep: np.ndarray) -> dict[str, dict[str, float | None]]:
