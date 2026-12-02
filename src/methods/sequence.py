@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from config import (
     CLASSICAL_DENOISING,
+    ArtifactBankConfig,
     DenoisingConfig,
     InferenceConfig,
     SequenceTrainingConfig,
@@ -20,6 +21,7 @@ from methods.base import Denoiser, TrainingResult, Version
 if TYPE_CHECKING:
     from torch import nn
 
+    from simulation.artifact_bank import ArtifactBank
     from simulation.training_pairs import TrainingPairs
     from training.background import Background
     from training.splits import PreparedSplit
@@ -38,6 +40,7 @@ class SequenceVersion(Version):
     background_weights: tuple[float, ...] | None = None
     background_sampling_rate_hz: float = ds007420.SAMPLING_RATE_HZ
     legacy_background: bool = False
+    artifact_bank: ArtifactBankConfig | None = None
 
     @property
     def training_data_file(self) -> Path:
@@ -56,6 +59,36 @@ class SequenceVersion(Version):
             self.checkpoint_file, self.name, model_factory, config
         )
 
+    def load_artifact_banks(
+        self, split: PreparedSplit, *, prepare: bool = False,
+    ) -> dict[str, tuple[ArtifactBank, Path]]:
+        """Resolve the separate banks for the prepared ds007420 subject subsets."""
+        if self.artifact_bank is None:
+            return {}
+
+        from training.artifact_cache import load_artifact_bank
+
+        if not isinstance(split, dict) or ds007420.NAME not in split:
+            raise ValueError("Artifact bank training requires a ds007420 split.")
+        original = split[ds007420.NAME]
+        if set(original.train_subjects).intersection(original.validation_subjects):
+            raise ValueError(
+                "Training and validation artifact bank subjects must be disjoint."
+            )
+        preprocessing = replace(
+            self.denoising.preprocessing,
+            target_sampling_rate_hz=self.background_sampling_rate_hz,
+        )
+        config = self.preparation
+        return {
+            subset: load_artifact_bank(
+                config.paths, getattr(original, f"{subset}_subjects"), preprocessing,
+                self.artifact_bank.power_factor,
+                prepare=prepare, rebuild=config.rerun_preprocessing,
+            )
+            for subset in ("train", "validation")
+        }
+
     def train(
         self, data: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
@@ -66,6 +99,8 @@ class SequenceVersion(Version):
         if not isinstance(data, (BackgroundSignals, RaggedBackground)):
             raise TypeError(f"{self.name} needs prepared background signals.")
         model_factory, model_settings = self.model_spec()
+        banks = self.load_artifact_banks(split)
+        fraction = self.artifact_bank.fraction if self.artifact_bank else 0.5
         return train(
             data,
             split,
@@ -74,4 +109,6 @@ class SequenceVersion(Version):
             model_settings,
             self.checkpoint_file,
             dataset_weights=self.background_weights,
+            artifact_banks={name: bank for name, (bank, _) in banks.items()},
+            artifact_bank_fraction=fraction,
         )

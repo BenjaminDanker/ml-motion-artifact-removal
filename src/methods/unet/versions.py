@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from config import SequenceTrainingConfig
+from config import ArtifactBankConfig, SequenceTrainingConfig
 from datasets import ds006377, ds007420
 from methods.sequence import ModelSettings, SequenceVersion
 
@@ -32,5 +32,12 @@ VERSIONS = (
         family="unet",
         training=SequenceTrainingConfig(num_steps=24000),
         background_datasets=(ds007420.NAME, ds006377.NAME),
+    ),
+    UNetVersion(
+        name="unet_v3_real-artifacts",
+        family="unet",
+        training=SequenceTrainingConfig(num_steps=24000),
+        background_datasets=(ds007420.NAME, ds006377.NAME),
+        artifact_bank=ArtifactBankConfig(),
     ),
 )

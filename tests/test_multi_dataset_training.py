@@ -3,16 +3,24 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
-from benchmark.settings import BENCHMARK_V2
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
 from datasets import ds006377, ds007420
 from datasets.bids import events_path
 from methods.sequence import SequenceVersion
-from pipelines import prepare_background, prepare_training_data, train_denoiser
+from pipelines import (
+    evaluate_denoiser,
+    prepare_background,
+    prepare_training_data,
+    train_denoiser,
+)
 from pipelines.prepared_data import load_prepared_data
 from preprocessing.hbo_cache import load_hbo_cache
+from simulation.artifact_bank import ArtifactBank
+from simulation.randomized import RandomizedSimulation, RandomizedSimulationConfig
 from training.background import RaggedBackground
 from training.crops import BalancedCropSampler
 from training.splits import SignalSplit, split_ds006377, split_signals
@@ -157,3 +165,91 @@ def test_prepare_rejects_leaked_ds006377_benchmark_subject(
         prepare_training_data.main(version, benchmark)
     assert not version.training_data_file.exists()
     assert not version.data_split_file.exists()
+
+
+def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
+    sequence_inputs: SequenceVersion,
+    version_at: Callable[[str], SequenceVersion],
+    write_run: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    from training import sequence
+
+    version = replace(
+        sequence_inputs, name="lstm_v4_real-artifacts",
+        artifact_bank=version_at("lstm_v4").artifact_bank,
+        training=replace(
+            sequence_inputs.training, num_steps=2, validation_interval=1,
+            crop_length=128, batch_size=8,
+        ),
+    )
+    paths = version.preparation.paths
+    split = split_signals(np.arange(1, 6), 0.8, 0.1, 42)
+    for subject in split.signal_subjects:
+        motion = write_run(
+            paths.raw_data_dir / f"sub-{subject}/nirs/task-Motion_nirs.snirf",
+            has_stim=False,
+        )
+        events_path(motion).write_text("onset\n12\n")
+        with h5py.File(motion, "r+") as file:
+            data = file["nirs/data1"]
+            values = data["dataTimeSeries"][...]
+            active = (data["time"][...] >= 12) & (data["time"][...] < 15)
+            values[active, 0] *= 1.15
+            values[active, 1] *= 1.12
+            data["dataTimeSeries"][...] = values
+    benchmark = replace(
+        BENCHMARK_V1, paths=paths,
+        subjects=tuple(map(int, split.test_subjects)), sampling_rate_hz=8,
+    )
+    prepare_training_data.main(version, benchmark)
+    preparation = json.loads((version.results_dir / "preparation.json").read_text())
+    reports = preparation["artifact_banks"]
+    expected = {
+        "train": sorted(split.train_subjects.tolist()),
+        "validation": sorted(split.validation_subjects.tolist()),
+    }
+    assert reports["train"]["cache_file"] != reports["validation"]["cache_file"]
+    for name, report in reports.items():
+        assert Path(report["cache_file"]).is_file()
+        assert set(map(int, report["per_subject"])) == set(expected[name])
+        assert report["events"] == report["events_kept"] == len(expected[name])
+        assert report["segments_kept"] >= report["events_kept"]
+
+    other = replace(version_at("unet_v3"), background_sampling_rate_hz=8)
+    prepare_training_data.main(other, benchmark)
+    other_report = json.loads((other.results_dir / "preparation.json").read_text())
+    assert other_report["artifact_banks"] == reports
+
+    calls = []
+    simulate = sequence.simulate_with_artifact_bank
+
+    def track(
+        background: np.ndarray, rate: float, rng: np.random.Generator,
+        config: RandomizedSimulationConfig, *,
+        bank: ArtifactBank, fraction: float,
+    ) -> RandomizedSimulation:
+        calls.append((bank.subjects, rng, fraction))
+        return simulate(background, rate, rng, config, bank=bank, fraction=fraction)
+
+    monkeypatch.setattr(sequence, "simulate_with_artifact_bank", track)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        train_denoiser.main(version, benchmark)
+        evaluate_denoiser.main(version, benchmark)
+    finally:
+        torch.set_num_threads(threads)
+    checkpoint = torch.load(version.checkpoint_file, weights_only=True)
+    assert checkpoint["artifact_bank_subjects"] == expected
+    assert [list(subjects) for subjects, _, _ in calls] == [
+        expected["validation"], expected["train"], expected["train"],
+    ]
+    assert calls[0][1] is not calls[1][1] and calls[1][1] is calls[2][1]
+    assert all(fraction == 0.5 for _, _, fraction in calls)
+    report = json.loads(
+        (version.results_dir / "evaluation_benchmark_v1.json").read_text()
+    )
+    assert set(report["metrics"]) == {"simulated", "real_motion"}

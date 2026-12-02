@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from config import InferenceConfig, LSTMTrainingConfig, SequenceTrainingConfig
+from config import (
+    ArtifactBankConfig,
+    InferenceConfig,
+    LSTMTrainingConfig,
+    SequenceTrainingConfig,
+)
 from datasets import ds006377, ds007420
 from methods.base import Denoiser, TrainingResult, Version
 from methods.sequence import ModelSettings, SequenceVersion
@@ -66,5 +71,12 @@ VERSIONS = (
         family="lstm",
         training=SequenceTrainingConfig(num_steps=24000),
         background_datasets=(ds007420.NAME, ds006377.NAME),
+    ),
+    BidirectionalLSTMVersion(
+        name="lstm_v4_real-artifacts",
+        family="lstm",
+        training=SequenceTrainingConfig(num_steps=24000),
+        background_datasets=(ds007420.NAME, ds006377.NAME),
+        artifact_bank=ArtifactBankConfig(),
     ),
 )

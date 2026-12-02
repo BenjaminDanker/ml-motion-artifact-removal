@@ -74,6 +74,7 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
         rows.extend(row for run in runs for row in run.hbo.T)
 
     check_prepared_split(version, splits, benchmark)
+    banks = version.load_artifact_banks(splits, prepare=True)
     background = RaggedBackground(
         np.concatenate(rows),
         np.concatenate(([0], np.cumsum([row.size for row in rows]))),
@@ -84,12 +85,18 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
     save_background(background, version.training_data_file)
     save_split(splits, version.data_split_file)
     elapsed = perf_counter() - start
-    write_report(version, "preparation", {
+    report: dict[str, object] = {
         "benchmark": benchmark.name,
         "sampling_rate_hz": rate,
         "datasets": report_datasets,
         "timings": {"pipeline_seconds": elapsed},
-    })
+    }
+    if banks:
+        report["artifact_banks"] = {
+            name: {"cache_file": str(path), **bank.summary()}
+            for name, (bank, path) in banks.items()
+        }
+    write_report(version, "preparation", report)
     print(
         f"Prepared {len(rows)} signals from {', '.join(datasets)} "
         f"at {rate:.3f} Hz in {elapsed:.2f} s."

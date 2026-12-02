@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, field
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 
@@ -125,6 +126,20 @@ class TrainingConfig:
 class LSTMTrainingConfig(TrainingConfig):
     window_size: int = 20
     hidden_size: int = 64
+
+
+@dataclass(frozen=True)
+class ArtifactBankConfig:
+    """Selection threshold and fraction of artifact events drawn from the bank."""
+
+    power_factor: float = 4
+    fraction: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.power_factor) or self.power_factor < 0:
+            raise ValueError("Artifact bank power factor must be finite and nonnegative.")
+        if not 0 <= self.fraction <= 1:
+            raise ValueError("The artifact bank fraction must be between 0 and 1.")
 
 
 @dataclass(frozen=True)

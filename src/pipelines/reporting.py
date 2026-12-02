@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from config import REPO_ROOT
 from methods.base import Version
+from methods.sequence import SequenceVersion
 
 
 def _git_output(*args: str) -> str | None:
@@ -24,6 +25,8 @@ def _git_output(*args: str) -> str | None:
 def write_report(version: Version, stage: str, report: dict[str, object]) -> None:
     """Save a JSON report with all settings used by the version."""
     settings = asdict(version)
+    if isinstance(version, SequenceVersion) and version.artifact_bank is None:
+        settings.pop("artifact_bank")
     name = settings.pop("name")
     family = settings.pop("family")
     head = _git_output("rev-parse", "HEAD")

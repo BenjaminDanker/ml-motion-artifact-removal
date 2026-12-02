@@ -14,10 +14,9 @@ from torch import nn
 from config import SequenceTrainingConfig
 from methods.base import TrainingResult
 from methods.sequence import ModelSettings
-from simulation.randomized import (
-    RandomizedSimulationConfig,
-    simulate_randomized,
-)
+from simulation.artifact_bank import ArtifactBank
+from simulation.randomized import RandomizedSimulationConfig, simulate_randomized
+from simulation.real_artifact_simulation import simulate_with_artifact_bank
 from training.background import Background, RaggedBackground
 from training.crops import BalancedCropSampler
 from training.device import select_device
@@ -35,6 +34,7 @@ class SequenceCheckpoint(TypedDict):
     sampling_rate_hz: float
     train_subjects: NotRequired[list[int]]
     train_subjects_by_dataset: NotRequired[dict[str, list[int]]]
+    artifact_bank_subjects: NotRequired[dict[str, list[int]]]
 
 
 def sample_crops(
@@ -105,6 +105,8 @@ def train(
     checkpoint_file: Path,
     *,
     dataset_weights: tuple[float, ...] | None = None,
+    artifact_banks: dict[str, ArtifactBank] | None = None,
+    artifact_bank_fraction: float = 0.5,
 ) -> TrainingResult:
     """Fit a sequence model and keep the best validation weights."""
     if min(
@@ -161,7 +163,13 @@ def train(
             )
         else:
             crops = samplers[subset].sample(config.batch_size, rng)
-        simulation = simulate_randomized(crops, rate, rng, simulation_config)
+        if artifact_banks:
+            simulation = simulate_with_artifact_bank(
+                crops, rate, rng, simulation_config, bank=artifact_banks[subset],
+                fraction=artifact_bank_fraction,
+            )
+        else:
+            simulation = simulate_randomized(crops, rate, rng, simulation_config)
         noisy, _ = center_and_scale(simulation.noisy_signals, config.scale)
         clean, _ = center_and_scale(simulation.clean_signals, config.scale)
         return (
@@ -228,6 +236,10 @@ def train(
         checkpoint["train_subjects_by_dataset"] = {
             name: sorted(map(int, subset.train_subjects))
             for name, subset in split.items()
+        }
+    if artifact_banks:
+        checkpoint["artifact_bank_subjects"] = {
+            name: list(bank.subjects) for name, bank in artifact_banks.items()
         }
     checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=checkpoint_file.parent) as directory:

@@ -3,7 +3,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from config import LSTMTrainingConfig, PreprocessingConfig, SequenceTrainingConfig
+from config import (
+    ArtifactBankConfig,
+    LSTMTrainingConfig,
+    PreprocessingConfig,
+    SequenceTrainingConfig,
+)
 from methods.registry import REGISTRY, VersionRegistry
 
 
@@ -13,8 +18,10 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "lstm_v1_last-sample": True,
         "lstm_v2_bidirectional-60s": True,
         "lstm_v3_two-datasets": True,
+        "lstm_v4_real-artifacts": True,
         "unet_v1_residual-60s": True,
         "unet_v2_two-datasets": True,
+        "unet_v3_real-artifacts": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
         "wavelet_v1_cedalion": False,
@@ -50,6 +57,15 @@ def test_two_dataset_versions_change_only_training_length_and_background(
         background_datasets=("ds007420", "ds006377"),
     )
     assert version.background_weights is None
+
+
+@pytest.mark.parametrize(("old", "new"), [("lstm_v3", "lstm_v4"), ("unet_v2", "unet_v3")])
+def test_real_artifact_versions_only_enable_the_bank(old: str, new: str) -> None:
+    original, version = REGISTRY.lookup(old), REGISTRY.lookup(new)
+    assert original.artifact_bank is None
+    assert version == replace(
+        original, name=version.name, artifact_bank=ArtifactBankConfig()
+    )
 
 
 @pytest.mark.parametrize(

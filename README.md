@@ -28,8 +28,10 @@ significant change from the previous version.
 | `lstm_v1_last-sample` | The original learned LSTM, predicting the last sample of each window |
 | `lstm_v2_bidirectional-60s` | A two-layer bidirectional LSTM with 64 hidden units per direction |
 | `lstm_v3_two-datasets` | The same bidirectional LSTM trained for 24,000 steps on two datasets |
+| `lstm_v4_real-artifacts` | The two-dataset LSTM trained with a mix of synthetic and recorded artifacts |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
+| `unet_v3_real-artifacts` | The two-dataset U-Net trained with a mix of synthetic and recorded artifacts |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
@@ -46,7 +48,7 @@ symlink. Keep the BIDS subject directories and event sidecars together.
 
 | Dataset directory | Inputs | Used for |
 | --- | --- | --- |
-| `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and, for subjects 171 and 182, `*task-Motion_nirs.snirf` with matching events TSVs | Original training background and both benchmarks |
+| `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and both benchmarks |
 | `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and `benchmark_v2` simulation |
 | `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in `benchmark_v2` |
 
@@ -127,7 +129,31 @@ rows that can fit the crop, and a crop start, each uniformly. Set
 `background_weights` in the same order as `background_datasets` to change
 the dataset probabilities. The seeded simulator adds
 randomized HRFs and motion artifacts, with a 50% chance of low-passing the
-artifacts on each crop.
+synthetic artifacts on each crop.
+
+`lstm_v4_real-artifacts` and `unet_v3_real-artifacts` use the same two-dataset
+background and training schedule as their predecessors. During preparation,
+they build separate motion banks from their ds007420 training and validation
+subjects. Subjects 171 and 182 and all of ds005929 are reserved for benchmark
+testing. Each motion run uses the real-recording HbO preprocessing with channel
+pruning and a 0.5 Hz low-pass, then is resampled at the crop rate.
+
+For each movement, preparation cuts the samples from one second before onset
+through six seconds after onset, plus up to three seconds of tail. It subtracts
+the channel median from the two seconds before the window. It skips windows
+that overlap the following window or lack a complete baseline or movement window.
+A channel's first-difference power in the window must reach four times its quiet
+power, measured over samples more than three seconds from any movement window.
+Set `artifact_bank.power_factor` to adjust that threshold.
+
+The simulator replaces half the expected synthetic events with bank events by
+default, keeping the total rate at one event per 20 seconds on average. Set
+`artifact_bank.fraction` to change the mix. For each bank event, it draws a
+subject uniformly and then a segment uniformly from that subject. It applies a
+random sign and a log-uniform scale from 0.5 to 2, and clips the segment to the
+crop at a random position. Bank segments retain their preprocessing filter and
+hold their final value through the end of the crop. The event mask covers the
+movement window only. The fixed validation crops use their own bank and seed.
 
 Each input and target is centred on its own crop mean and scaled by dividing
 by `1e-4` M·mm. The network predicts the artifact, which is subtracted from
@@ -203,6 +229,13 @@ benchmark part.
   settings, including the target rate. Versions with the same settings
   share this cache. The two-dataset versions share separate
   `<dataset>-ragged-<preprocessing-id>.npz` caches with each run's own time grid.
+- `data/processed/artifact_banks/ds007420-<bank-id>.npz` contains concatenated
+  motion segments, sample offsets, movement window lengths, and the subject, run,
+  event index, and channel for each segment. Both real-artifact versions share
+  caches for matching subjects, source files, preprocessing, and selection
+  settings. Their `preparation.json` includes total and per-subject counts of
+  source events, retained events, and retained segments. Checkpoints record the
+  subjects contributing segments to each bank.
 - `data/processed/<version>/training_pairs.npz` contains the clean and noisy
   matrices, boolean artifact event masks, and subject, run, and channel
   numbers for each row. Sequence versions save `background.npz` with the
