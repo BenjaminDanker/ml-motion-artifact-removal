@@ -42,6 +42,15 @@ TWO_DATASETS = UNetVersion(
     background_datasets=(ds007420.NAME, ds006377.NAME),
 )
 
+LONG_COSINE = replace(
+    TWO_DATASETS, name="unet_v9_long-cosine", windowed_inference=True,
+    training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+)
+
+HBO_HBR_LONG = replace(
+    LONG_COSINE, name="unet_v10_hbo-hbr-long", input_mode="hbo-hbr",
+)
+
 
 VERSIONS = (
     UNetVersion(name="unet_v1_residual-60s", family="unet", legacy_background=True),
@@ -76,18 +85,19 @@ VERSIONS = (
         TWO_DATASETS, name="unet_v8_transformer-bottleneck",
         temporal_attention=True, windowed_inference=True,
     ),
-    replace(
-        TWO_DATASETS, name="unet_v9_long-cosine", windowed_inference=True,
-        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
-    ),
-    replace(
-        TWO_DATASETS, name="unet_v10_hbo-hbr-long", input_mode="hbo-hbr",
-        windowed_inference=True,
-        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
-    ),
+    LONG_COSINE,
+    HBO_HBR_LONG,
     replace(
         TWO_DATASETS, name="unet_v11_tddr-first-long", input_mode="tddr-first",
         windowed_inference=True,
         training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
+    replace(
+        LONG_COSINE, name="unet_v12_gated", training=None,
+        checkpoint_source=LONG_COSINE.name, output_low_pass_hz=0.5, motion_gate=1.0,
+    ),
+    replace(
+        HBO_HBR_LONG, name="unet_v13_hbo-hbr-gated", training=None,
+        checkpoint_source=HBO_HBR_LONG.name, output_low_pass_hz=0.5, motion_gate=1.0,
     ),
 )

@@ -10,6 +10,7 @@ from config import (
     SequenceTrainingConfig,
 )
 from methods.registry import REGISTRY, VersionRegistry
+from methods.sequence import SequenceVersion
 
 
 def test_registry_contains_versions_with_the_same_background_preprocessing() -> None:
@@ -24,6 +25,7 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "lstm_v7_hbo-hbr": True,
         "lstm_v8_long-cosine": True,
         "lstm_v9_hbo-hbr-long": True,
+        "lstm_v10_gated": False,
         "unet_v1_residual-60s": True,
         "unet_v2_two-datasets": True,
         "unet_v3_real-artifacts": True,
@@ -35,6 +37,8 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "unet_v9_long-cosine": True,
         "unet_v10_hbo-hbr-long": True,
         "unet_v11_tddr-first-long": True,
+        "unet_v12_gated": False,
+        "unet_v13_hbo-hbr-gated": False,
         "mcunet_v1_channel-attention": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
@@ -60,6 +64,14 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
     spline = REGISTRY.lookup("splinesg_v1")
     assert spline.spline_p == PreprocessingConfig.spline_p
     assert spline.spline_frame_size_sec == PreprocessingConfig.spline_frame_size_sec
+
+
+def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
+    enabled = {"lstm_v10_gated", "unet_v12_gated", "unet_v13_hbo-hbr-gated"}
+    for version in REGISTRY.versions():
+        if isinstance(version, SequenceVersion) and version.name not in enabled:
+            assert version.output_low_pass_hz is None
+            assert version.motion_gate is None
 
 
 @pytest.mark.parametrize(("old", "new"), [("lstm_v2", "lstm_v3"), ("unet_v1", "unet_v2")])

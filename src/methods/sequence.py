@@ -45,6 +45,8 @@ class SequenceVersion(Version):
     input_mode: SequenceInputMode = "noisy"
     windowed_inference: bool = False
     channels_per_crop: int | None = None
+    output_low_pass_hz: float | None = None
+    motion_gate: float | None = None
 
     @property
     def requires_hbr(self) -> bool:
@@ -75,6 +77,8 @@ class SequenceVersion(Version):
             input_mode=self.input_mode,
             windowed_inference=self.windowed_inference,
             channel_group=self.channels_per_crop,
+            output_low_pass_hz=self.output_low_pass_hz,
+            motion_gate=self.motion_gate,
         )
 
     def load_artifact_banks(

@@ -76,6 +76,11 @@ TWO_DATASETS = BidirectionalLSTMVersion(
     background_datasets=(ds007420.NAME, ds006377.NAME),
 )
 
+LONG_COSINE = replace(
+    TWO_DATASETS, name="lstm_v8_long-cosine",
+    training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+)
+
 
 VERSIONS = (
     LSTMVersion(name="lstm_v1_last-sample", family="lstm"),
@@ -93,12 +98,13 @@ VERSIONS = (
     replace(TWO_DATASETS, name="lstm_v5_tddr-first", input_mode="tddr-first"),
     replace(TWO_DATASETS, name="lstm_v6_tddr-input", input_mode="tddr-input"),
     replace(TWO_DATASETS, name="lstm_v7_hbo-hbr", input_mode="hbo-hbr"),
-    replace(
-        TWO_DATASETS, name="lstm_v8_long-cosine",
-        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
-    ),
+    LONG_COSINE,
     replace(
         TWO_DATASETS, name="lstm_v9_hbo-hbr-long", input_mode="hbo-hbr",
         training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
+    replace(
+        LONG_COSINE, name="lstm_v10_gated", training=None,
+        checkpoint_source=LONG_COSINE.name, output_low_pass_hz=0.5, motion_gate=1.0,
     ),
 )

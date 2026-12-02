@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from config import InferenceConfig
+from evaluation.sequence_postprocessing import postprocess_output
 from methods.base import Denoiser
 from methods.sequence_inputs import (
     SequenceInputMode,
@@ -75,7 +76,15 @@ class LoadedSequenceDenoiser(Denoiser):
         input_mode: SequenceInputMode = "noisy",
         window_length: int | None = None,
         channel_group: int | None = None,
+        output_low_pass_hz: float | None = None,
+        motion_gate: float | None = None,
     ) -> None:
+        for name, value in (
+            ("output_low_pass_hz", output_low_pass_hz),
+            ("motion_gate", motion_gate),
+        ):
+            if value is not None and (not isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be finite and positive.")
         self.model = model.eval()
         self.scale = scale
         self.sampling_rate_hz = sampling_rate_hz
@@ -86,6 +95,8 @@ class LoadedSequenceDenoiser(Denoiser):
         self.window_length = window_length
         # Multichannel models see this many channels at once, as in training.
         self.channel_group = channel_group
+        self.output_low_pass_hz = output_low_pass_hz
+        self.motion_gate = motion_gate
 
     def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
         return isclose(sampling_rate_hz, self.sampling_rate_hz)
@@ -119,6 +130,15 @@ class LoadedSequenceDenoiser(Denoiser):
                 f"but the signals are sampled at {sampling_rate_hz:g} Hz."
             )
 
+    def _postprocess(
+        self, signals: np.ndarray, output: np.ndarray, sampling_rate_hz: float
+    ) -> np.ndarray:
+        return postprocess_output(
+            signals, output, sampling_rate_hz,
+            output_low_pass_hz=self.output_low_pass_hz,
+            motion_gate=self.motion_gate,
+        )
+
     @torch.no_grad()
     def denoise(
         self,
@@ -151,7 +171,9 @@ class LoadedSequenceDenoiser(Denoiser):
                 scaled, mean = scale_inputs(primary, auxiliary, self.scale)
                 inputs = torch.from_numpy(scaled).to(self._device)
                 normalized = self.model(inputs)[0].cpu().numpy()
-            denoised[index] = normalized.astype(np.float64) * self.scale + mean[0]
+            output = normalized.astype(np.float64) * self.scale + mean[0]
+            # Gate the whole correction, including TDDR's in tddr-first mode.
+            denoised[index] = self._postprocess(row, output, sampling_rate_hz)
             if signal_seconds is not None:
                 signal_seconds.append(perf_counter() - start)
         return denoised
@@ -175,6 +197,7 @@ class LoadedSequenceDenoiser(Denoiser):
         if self.channel_group is not None:
             start = perf_counter()
             output = self._denoise_channel_groups(signals, self.channel_group)
+            output = self._postprocess(signals, output, sampling_rate_hz)
             if signal_seconds is not None:
                 # Report per channel, like the per-row path.
                 elapsed = perf_counter() - start
@@ -182,7 +205,10 @@ class LoadedSequenceDenoiser(Denoiser):
             return output[:, 0], output[:, 1]
         for row in range(len(signals)):
             start = perf_counter()
-            output[row] = self._denoise_chromophores(signals[row])
+            prediction = self._denoise_chromophores(signals[row])
+            output[row] = self._postprocess(
+                signals[row], prediction, sampling_rate_hz
+            )
             if signal_seconds is not None:
                 signal_seconds.append(perf_counter() - start)
         return output[:, 0], output[:, 1]
@@ -232,6 +258,8 @@ def load_denoiser(
     input_mode: SequenceInputMode = "noisy",
     windowed_inference: bool = False,
     channel_group: int | None = None,
+    output_low_pass_hz: float | None = None,
+    motion_gate: float | None = None,
 ) -> Denoiser:
     """Restore the saved architecture, trained weights, and signal scaling."""
     device = select_device(config.device)
@@ -265,6 +293,7 @@ def load_denoiser(
     loaded = LoadedSequenceDenoiser(
         model, scale, rate, device, train_subjects,
         input_mode=input_mode, window_length=window_length, channel_group=channel_group,
+        output_low_pass_hz=output_low_pass_hz, motion_gate=motion_gate,
     )
     if (datasets := checkpoint.get("train_subjects_by_dataset")) is not None:
         loaded.train_subjects_by_dataset = {

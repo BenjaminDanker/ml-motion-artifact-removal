@@ -34,6 +34,7 @@ significant change from the previous version.
 | `lstm_v7_hbo-hbr` | The two-dataset LSTM that corrects HbO and HbR together per channel |
 | `lstm_v8_long-cosine` | The two-dataset LSTM with 72,000 steps and a warm-up and cosine learning-rate schedule |
 | `lstm_v9_hbo-hbr-long` | `lstm_v7_hbo-hbr` trained with the `lstm_v8_long-cosine` schedule |
+| `lstm_v10_gated` | The `lstm_v8_long-cosine` checkpoint with low-pass filtering and motion gating |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
 | `unet_v3_real-artifacts` | The two-dataset U-Net trained with a mix of synthetic and recorded artifacts |
@@ -45,6 +46,8 @@ significant change from the previous version.
 | `unet_v9_long-cosine` | A two-dataset windowed U-Net with 72,000 steps and a warm-up and cosine learning-rate schedule |
 | `unet_v10_hbo-hbr-long` | `unet_v7_hbo-hbr` trained with the `unet_v9_long-cosine` schedule |
 | `unet_v11_tddr-first-long` | `unet_v5_tddr-first` trained with the `unet_v9_long-cosine` schedule |
+| `unet_v12_gated` | The `unet_v9_long-cosine` checkpoint with low-pass filtering and motion gating |
+| `unet_v13_hbo-hbr-gated` | The `unet_v10_hbo-hbr-long` checkpoint with low-pass filtering and motion gating |
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
@@ -194,7 +197,7 @@ At inference, the LSTMs and `unet_v1` through `unet_v3` process the entire
 signal in one pass. They divide by the training scale after subtracting the
 row mean, then restore the scale and mean to the result. The U-Net temporarily
 pads the right edge by repeating the final sample to reach a multiple of
-eight. All sequence versions correct the signal from the first sample.
+eight. Sequence models predict an artifact from the first sample.
 
 ### Windowed U-Net inference
 
@@ -264,6 +267,17 @@ use the U-Net bottleneck width and a feed-forward width four times as large.
 two-dataset training to 72,000 steps. The learning rate warms up linearly
 to `1e-3` at step 1,000, then decays by cosine to `1e-5` at step 72,000.
 Set `SequenceTrainingConfig.cosine_warmup_steps` to enable this schedule.
+
+### Low-pass filtering and motion gating
+
+The gated versions reuse trained checkpoints and set `output_low_pass_hz` to
+`0.5` and `motion_gate` to `1.0`. After blending any windows and averaging any
+channel groups, they apply a zero-phase Butterworth low-pass to each output
+row. The gate compares changes in the resulting artifact estimate with a
+robust scale of the input derivative and integrates the retained changes.
+With a nonzero scale, the result starts at the input's first sample. HbO and
+HbR use independent gates for each channel. Both settings are off by default
+for sequence versions.
 
 ### Two-chromophore classical baselines
 
