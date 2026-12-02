@@ -5,12 +5,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from config import (
     DenoisingConfig,
     InferenceConfig,
     PreparationConfig,
+    SequenceTrainingConfig,
     TrainingConfig,
 )
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     import numpy as np
 
     from simulation.training_pairs import TrainingPairs
+    from training.background import BackgroundSignals
     from training.splits import SignalSplit
 
 
@@ -55,6 +57,8 @@ class TrainingResult(TypedDict):
     device: str
     losses: dict[str, list[float]]
     timings: dict[str, float | list[float]]
+    steps: NotRequired[list[int]]
+    best_step: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -64,7 +68,7 @@ class Version(ABC):
     name: str
     family: str
     preparation: PreparationConfig = field(default_factory=PreparationConfig)
-    training: TrainingConfig | None = None
+    training: TrainingConfig | SequenceTrainingConfig | None = None
     evaluation: InferenceConfig = field(default_factory=InferenceConfig)
     denoising: DenoisingConfig = field(default_factory=DenoisingConfig)
 
@@ -87,6 +91,10 @@ class Version(ABC):
     @property
     def training_pairs_file(self) -> Path:
         return self.processed_dir / "training_pairs.npz"
+
+    @property
+    def training_data_file(self) -> Path:
+        return self.training_pairs_file
 
     @property
     def data_split_file(self) -> Path:
@@ -112,6 +120,8 @@ class Version(ABC):
     def load(self, config: InferenceConfig) -> Denoiser:
         """Load the version for evaluation or denoising."""
 
-    def train(self, pairs: TrainingPairs, split: SignalSplit) -> TrainingResult:
+    def train(
+        self, data: TrainingPairs | BackgroundSignals, split: SignalSplit
+    ) -> TrainingResult:
         """Fit a learned version, save its checkpoint, and return report fields."""
         raise NotImplementedError(f"{self.name} has no training step.")

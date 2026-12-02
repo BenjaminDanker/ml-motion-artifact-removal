@@ -30,3 +30,11 @@ class Normalizer:
 
     def inverse_transform(self, signals: np.ndarray) -> np.ndarray:
         return signals.astype(np.float64) * self.std + self.mean
+
+
+def center_and_scale(
+    signals: np.ndarray, scale: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Scale centered signals and return their means for restoring units."""
+    means = signals.mean(axis=-1, keepdims=True)
+    return ((signals - means) / scale).astype(np.float32), means

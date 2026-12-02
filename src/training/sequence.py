@@ -1,0 +1,214 @@
+"""Train sequence models on freshly simulated crops of resting HbO."""
+
+from collections.abc import Callable
+from math import isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from typing import TypedDict
+
+import numpy as np
+import torch
+from torch import nn
+
+from config import SequenceTrainingConfig
+from methods.base import TrainingResult
+from methods.sequence import ModelSettings
+from simulation.randomized import (
+    RandomizedSimulationConfig,
+    simulate_randomized,
+)
+from training.background import BackgroundSignals
+from training.device import select_device
+from training.normalization import center_and_scale
+from training.splits import SignalSplit
+
+
+class SequenceCheckpoint(TypedDict):
+    """Saved sequence weights, architecture, and training data settings."""
+
+    model_state: dict[str, torch.Tensor]
+    model_settings: ModelSettings
+    scale: float
+    crop_length: int
+    sampling_rate_hz: float
+    train_subjects: list[int]
+
+
+def sample_crops(
+    background: np.ndarray,
+    rows: np.ndarray,
+    crop_length: int,
+    batch_size: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw random complete crops with replacement from the supplied rows."""
+    chosen = rng.choice(rows, size=batch_size)
+    stops = background.shape[1] - crop_length + 1
+    starts = rng.integers(0, stops, size=batch_size)
+    samples = starts[:, None] + np.arange(crop_length)
+    return background[chosen[:, None], samples]
+
+
+def demeaned_mse(
+    prediction: torch.Tensor, target: torch.Tensor
+) -> torch.Tensor:
+    """Measure squared error after removing its mean from each crop."""
+    error = prediction - target
+    return (error - error.mean(dim=-1, keepdim=True)).square().mean()
+
+
+def _check_split(background: BackgroundSignals, split: SignalSplit) -> None:
+    """Require each subset to contain exactly the rows of its own subjects."""
+    assigned = np.concatenate(
+        (split.train_subjects, split.validation_subjects, split.test_subjects)
+    )
+    subjects = np.unique(background.subject_numbers)
+    if not np.array_equal(np.sort(assigned), subjects):
+        raise ValueError("The split must assign every subject to one subset.")
+    for rows, subset_subjects in (
+        (split.train, split.train_subjects),
+        (split.validation, split.validation_subjects),
+        (split.test, split.test_subjects),
+    ):
+        expected = np.flatnonzero(
+            np.isin(background.subject_numbers, subset_subjects)
+        )
+        if not rows.size or not np.array_equal(np.sort(rows), expected):
+            raise ValueError("Split rows must match their assigned subjects.")
+
+
+@torch.no_grad()
+def _validation_loss(
+    model: nn.Module, batches: list[tuple[torch.Tensor, torch.Tensor]]
+) -> float:
+    model.eval()
+    losses = [demeaned_mse(model(x), y).item() for x, y in batches]
+    return sum(losses) / len(losses)
+
+
+def train(
+    background: BackgroundSignals,
+    split: SignalSplit,
+    config: SequenceTrainingConfig,
+    model_factory: Callable[..., nn.Module],
+    model_settings: ModelSettings,
+    checkpoint_file: Path,
+) -> TrainingResult:
+    """Fit a sequence model and keep the best validation weights."""
+    if not 1 <= config.crop_length <= background.signals.shape[1]:
+        raise ValueError("Each crop must fit within a background row.")
+    if min(
+        config.num_steps,
+        config.batch_size,
+        config.validation_interval,
+        config.validation_batches,
+    ) < 1:
+        raise ValueError("Step, batch and validation counts must be positive.")
+    if not isfinite(config.scale) or config.scale <= 0:
+        raise ValueError("Sequence scaling requires a finite, positive scale.")
+    _check_split(background, split)
+
+    rate = float(1 / (background.time[1] - background.time[0]))
+    simulation_config = RandomizedSimulationConfig(
+        artifact_lowpass_probability=config.artifact_lowpass_probability
+    )
+    start = perf_counter()
+    device = select_device(config.device)
+    torch.manual_seed(config.random_seed)
+    model = model_factory(**model_settings).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=config.learning_rate,
+        weight_decay=config.weight_decay,
+    )
+
+    def batch(
+        rows: np.ndarray, rng: np.random.Generator
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        crops = sample_crops(
+            background.signals, rows, config.crop_length, config.batch_size, rng
+        )
+        simulation = simulate_randomized(crops, rate, rng, simulation_config)
+        noisy, _ = center_and_scale(simulation.noisy_signals, config.scale)
+        clean, _ = center_and_scale(simulation.clean_signals, config.scale)
+        return (
+            torch.from_numpy(noisy).to(device),
+            torch.from_numpy(clean).to(device),
+        )
+
+    train_rng = np.random.default_rng(config.random_seed)
+    validation_rng = np.random.default_rng(config.validation_seed)
+    validation = [
+        batch(split.validation, validation_rng)
+        for _ in range(config.validation_batches)
+    ]
+
+    best_loss, best_step, best_state = float("inf"), 0, None
+    steps, train_losses, validation_losses, check_seconds = [], [], [], []
+    loss_sum = 0.0
+    check_start = perf_counter()
+    model.train()
+    for step in range(1, config.num_steps + 1):
+        noisy, clean = batch(split.train, train_rng)
+        optimizer.zero_grad()
+        loss = demeaned_mse(model(noisy), clean)
+        loss.backward()
+        optimizer.step()
+        loss_sum += loss.item()
+
+        if step % config.validation_interval and step != config.num_steps:
+            continue
+        train_loss = loss_sum / (step - (steps[-1] if steps else 0))
+        validation_loss = _validation_loss(model, validation)
+        if not isfinite(train_loss) or not isfinite(validation_loss):
+            raise FloatingPointError(f"Non-finite loss at step {step}.")
+        if validation_loss < best_loss:
+            best_loss, best_step = validation_loss, step
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+        steps.append(step)
+        train_losses.append(train_loss)
+        validation_losses.append(validation_loss)
+        check_seconds.append(perf_counter() - check_start)
+        print(
+            f"Step {step}/{config.num_steps} | train loss {train_loss:.4e} "
+            f"| validation loss {validation_loss:.4e} "
+            f"| {check_seconds[-1]:.2f} s"
+        )
+        loss_sum = 0.0
+        check_start = perf_counter()
+        model.train()
+
+    assert best_state is not None  # At least the final step is checked.
+    checkpoint = SequenceCheckpoint(
+        model_state=best_state,
+        model_settings=model_settings,
+        scale=config.scale,
+        crop_length=config.crop_length,
+        sampling_rate_hz=rate,
+        train_subjects=sorted(map(int, split.train_subjects)),
+    )
+    checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=checkpoint_file.parent) as directory:
+        temporary_path = Path(directory) / checkpoint_file.name
+        torch.save(checkpoint, temporary_path)
+        temporary_path.replace(checkpoint_file)
+
+    training_seconds = perf_counter() - start
+    print(
+        f"Training took {training_seconds:.2f} s on {device}. "
+        f"Saved the weights from step {best_step} to {checkpoint_file}."
+    )
+    return {
+        "device": str(device),
+        "losses": {"train": train_losses, "validation": validation_losses},
+        "steps": steps,
+        "best_step": best_step,
+        "timings": {
+            "training_seconds": training_seconds,
+            "check_seconds": check_seconds,
+        },
+    }

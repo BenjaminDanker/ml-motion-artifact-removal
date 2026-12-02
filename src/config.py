@@ -122,6 +122,23 @@ class LSTMTrainingConfig(TrainingConfig):
 
 
 @dataclass(frozen=True)
+class SequenceTrainingConfig:
+    random_seed: int = 42
+    validation_seed: int = 7
+    crop_length: int = 512
+    batch_size: int = 64
+    scale: float = 1e-4  # M·mm per network unit
+    artifact_lowpass_probability: float = 0.5
+    learning_rate: float = 1e-3
+    weight_decay: float = 1e-4
+    num_steps: int = 8000
+    validation_interval: int = 200
+    validation_batches: int = 8
+    device: Device = "auto"
+    show_plots: bool = False
+
+
+@dataclass(frozen=True)
 class InferenceConfig:
     inference_batch_size: int = 8192
     device: Device = "auto"

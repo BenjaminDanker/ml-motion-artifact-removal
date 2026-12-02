@@ -53,15 +53,19 @@ def plot_example_run(
 
 
 def plot_loss_curves(
-    train_losses: list[float], validation_losses: list[float]
+    train_losses: list[float],
+    validation_losses: list[float],
+    steps: list[int] | None = None,
 ) -> Figure:
-    """Plot the training and validation losses over epochs."""
-    epochs = range(1, len(train_losses) + 1)
+    """Plot the training and validation losses over epochs or steps."""
+    positions = range(1, len(train_losses) + 1) if steps is None else steps
     figure, ax = plt.subplots(layout="constrained")
-    ax.plot(epochs, train_losses, label="Train")
-    ax.plot(epochs, validation_losses, label="Validation")
+    ax.plot(positions, train_losses, label="Train")
+    ax.plot(positions, validation_losses, label="Validation")
     ax.set(
-        xlabel="Epoch", ylabel="MSE loss (normalized units)", title="Training and validation"
+        xlabel="Epoch" if steps is None else "Step",
+        ylabel="MSE loss (normalized units)" if steps is None else "Offset-free MSE",
+        title="Training and validation",
     )
     ax.legend()
     return figure

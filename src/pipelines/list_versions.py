@@ -9,9 +9,10 @@ def main(versions: Iterable[Version]) -> None:
     """List versions without loading models or recordings."""
     for version in versions:
         results_dir = version.results_dir
+        training_data = version.training_data_file
         files = {
             "shared HbO cache": version.preparation.hbo_cache_file,
-            "training_pairs.npz": version.training_pairs_file,
+            training_data.name: training_data,
             "data_split.npz": version.data_split_file,
             "preparation.json": results_dir / "preparation.json",
             "example_simulated_run.png": results_dir / "example_simulated_run.png",

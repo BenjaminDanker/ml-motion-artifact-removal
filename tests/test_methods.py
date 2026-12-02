@@ -3,24 +3,32 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from config import PreprocessingConfig
+from config import LSTMTrainingConfig, PreprocessingConfig, SequenceTrainingConfig
 from methods.registry import REGISTRY, VersionRegistry
 
 
-def test_registry_contains_four_versions_with_the_same_preparation() -> None:
+def test_registry_contains_six_versions_with_the_same_background_preprocessing() -> None:
     versions = REGISTRY.versions()
     assert {version.name: version.trainable for version in versions} == {
         "lstm_v1_last-sample": True,
+        "lstm_v2_bidirectional-60s": True,
+        "unet_v1_residual-60s": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
         "none_v1_uncorrected": False,
     }
     assert len({version.preparation for version in versions}) == 1
     assert all(version.preparation.preprocessing.apply_splinesg for version in versions)
-    assert all(
-        version.denoising.preprocessing.apply_splinesg == version.trainable
-        for version in versions
-    )
+    legacy = REGISTRY.lookup("lstm_v1")
+    assert legacy.training == LSTMTrainingConfig()
+    assert legacy.training_data_file == legacy.training_pairs_file
+    assert [v.name for v in versions if v.denoising.preprocessing.apply_splinesg] == [
+        legacy.name
+    ]
+    for name in ("lstm_v2", "unet_v1"):
+        version = REGISTRY.lookup(name)
+        assert version.training == SequenceTrainingConfig()
+        assert version.training_data_file.name == "background.npz"
     spline = REGISTRY.lookup("splinesg_v1")
     assert spline.spline_p == PreprocessingConfig.spline_p
     assert spline.spline_frame_size_sec == PreprocessingConfig.spline_frame_size_sec

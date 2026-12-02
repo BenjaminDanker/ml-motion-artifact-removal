@@ -1,0 +1,31 @@
+"""Store preprocessed background rows for on-the-fly simulation."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class BackgroundSignals:
+    """Aligned resting HbO in (signals, samples) order with row subjects."""
+
+    time: np.ndarray
+    signals: np.ndarray
+    subject_numbers: np.ndarray
+
+
+def save_background(background: BackgroundSignals, path: Path) -> None:
+    """Save the time grid, signal rows, and their subjects."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        temporary_path = Path(directory) / path.name
+        np.savez(temporary_path, **vars(background))
+        temporary_path.replace(path)
+
+
+def load_background(path: Path) -> BackgroundSignals:
+    """Load prepared background signals with their original row order."""
+    with np.load(path) as arrays:
+        return BackgroundSignals(**arrays)

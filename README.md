@@ -2,9 +2,9 @@
 
 This project compares methods for removing motion artifacts from oxyhemoglobin
 (HbO) signals. Cedalion converts resting-state SNIRF recordings to HbO in M·mm
-using unit pathlength factors. Preparation adds an SPM canonical double-gamma
-hemodynamic response to resting HbO to form the clean target, then adds
-simulated spikes and baseline shifts to form the noisy input.
+using unit pathlength factors. Simulation adds canonical hemodynamic responses
+to resting HbO to form clean targets, then adds spikes and baseline shifts to
+form noisy inputs.
 
 ## Setup
 
@@ -26,12 +26,14 @@ significant change from the previous version.
 | Version | Correction |
 | --- | --- |
 | `lstm_v1_last-sample` | The original learned LSTM, predicting the last sample of each window |
+| `lstm_v2_bidirectional-60s` | A two-layer bidirectional LSTM with 64 hidden units per direction |
+| `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
 | `none_v1_uncorrected` | Identity baseline |
 
-These four versions use the same preparation settings and subject split.
-`lstm_v1_last-sample` trains with the original simulation.
+All versions use the same resting HbO preprocessing and subject split.
+`lstm_v1_last-sample` trains on fixed pairs from the original simulation.
 
 ## Data and commands
 
@@ -67,7 +69,7 @@ uv run pytest
 ```
 
 Use a full version name or an unambiguous prefix such as `lstm_v1`.
-`prepare` saves the pairs and subject split. `train` fits learned methods
+`prepare` saves the training data and subject split. `train` fits learned methods
 and exits successfully for classical methods and the identity baseline.
 `evaluate` scores the version on the shared `benchmark_v1`. Learned versions
 need a checkpoint trained at the benchmark sampling rate from the current
@@ -78,23 +80,47 @@ benchmark names and inputs.
 `list` shows each version's family, trainability, and available outputs.
 
 Pass `denoise` one or more SNIRF files or folders. It searches folders
-recursively for `*.snirf` and preprocesses each whole recording. The LSTM
-uses SplineSG in preprocessing, runs at the checkpoint's sampling rate,
-and passes through its first `window_size - 1` samples. TDDR, SplineSG,
-and the identity baseline use only the low-pass filter in preprocessing,
-then apply their own correction to HbO. These versions use the recording's
-sampling rate by default. The stage skips recordings with no surviving
-channels or too few samples for preprocessing or correction. If the LSTM
+recursively for `*.snirf` and preprocesses each whole recording.
+`lstm_v1_last-sample` uses SplineSG in preprocessing and passes through its
+first `window_size - 1` samples. The other methods use only the low-pass filter
+in preprocessing before their HbO correction. Learned versions run at their
+checkpoint's sampling rate. TDDR, SplineSG, and the identity baseline use the
+recording's sampling rate by default. The stage skips recordings with no surviving
+channels or too few samples for preprocessing or correction. If the original LSTM
 checkpoint lacks a sampling rate, retrain with `uv run main.py train lstm_v1`.
 
 Version settings and default roots live in `src/config.py`. Preparation
 reuses a matching HbO cache by default. Set
 `PreparationConfig.rerun_preprocessing` to `True` to rebuild it,
 for example after changing the raw files. Set `device` in the training
-or inference settings to `"cpu"` or `"cuda"` to force the LSTM device for
-that stage. The default `"auto"` uses CUDA when PyTorch includes kernels for
+or inference settings to `"cpu"` or `"cuda"` to force the device for a learned
+method at that stage. The default `"auto"` uses CUDA when PyTorch includes kernels for
 the GPU's architecture and CPU otherwise. The pipelines save plots and
 display them when the stage's `show_plots` setting is `True`.
+
+## Sequence training
+
+The bidirectional LSTM and U-Net share the same training settings. Preparation
+saves SplineSG-preprocessed resting HbO and the subject split. Each training step
+draws 64 random crops of 512 samples (about 59 seconds at 8.719 Hz) from training
+subjects. The seeded simulator adds randomized HRFs and motion artifacts, with
+a 50% chance of low-passing the artifacts on each crop.
+
+Each input and target is centred on its own crop mean and scaled by dividing
+by `1e-4` M·mm. The network predicts the artifact, which is subtracted from
+the input. The loss is mean squared error after removing each crop's mean error.
+Both versions use AdamW for 8,000 steps with a learning rate of `1e-3` and weight
+decay of `1e-4`. Every 200 steps and at the end of training they evaluate the same
+eight batches of 64 crops, drawn once from validation subjects using a separate
+seed. The checkpoint keeps the weights from the step with the lowest validation
+loss. The report and plot show the validation loss and the mean training loss
+since the previous check.
+
+At inference, each model processes the entire signal in one pass. It divides by
+the same scale after subtracting the row mean, then restores the scale and mean
+to the result. The U-Net temporarily pads the right edge by repeating the final
+sample to reach a multiple of eight. Both versions correct the signal from the
+first sample.
 
 ## benchmark_v1
 
@@ -135,8 +161,10 @@ pooled results, and per-subject results.
   share this cache.
 - `data/processed/<version>/training_pairs.npz` contains the clean and noisy
   matrices, boolean artifact event masks, and subject, run, and channel
-  numbers for each row. `data_split.npz` records the training, validation,
-  and test subject numbers and zero-based row indices.
+  numbers for each row. Sequence versions save `background.npz` with the
+  preprocessed resting HbO rows, their time grid, and their subject numbers.
+  `data_split.npz` records the training, validation, and test subject numbers
+  and zero-based row indices for either format.
 - `data/processed/benchmark_v1/` caches the simulated benchmark by settings
   and raw resting files. Under `data/processed/<version>/`,
   `denoised_benchmark.npz` contains the simulated inputs, targets, events, HRF
@@ -145,11 +173,12 @@ pooled results, and per-subject results.
   `run_1_*`, and so on. In both archives, HbO rows are signals or channels and
   columns are time samples.
 - `results/<version>/` contains `preparation.json`, `evaluation.json`,
-  `example_simulated_run.png`, `example_denoising.png`, and
-  `example_real_motion.png`. Learned
-  versions also save `model.pt`, `training.json`, and `loss_curve.png`.
-  The LSTM checkpoint stores weights, window size, hidden size, training-set
-  normalization, and sampling rate. Every JSON report includes the version,
+  `example_denoising.png`, and `example_real_motion.png`. Fixed-pair
+  preparation also saves `example_simulated_run.png`. Learned versions save
+  `model.pt`, `training.json`, and `loss_curve.png`. Learned checkpoints store
+  weights, model settings, sampling rate, and training subjects. The original
+  LSTM also stores its window size and training-set normalization. Sequence
+  checkpoints store the crop length and scale. Every JSON report includes the version,
   family, benchmark name, version settings, Git HEAD, and working-tree dirty
   status. Git fields are null when unavailable.
 - `results/<version>/denoised/<stem>_denoised.npz` stores `time` in seconds
@@ -185,7 +214,7 @@ src/
     pipelines/         Stages shared by all methods
     preprocessing/     SNIRF conversion, time alignment, and HbO cache
     simulation/        Canonical HRF, artifacts, and training pairs
-    training/          Subject splits, scaling, windows, loops, and device selection
+    training/          Subject splits, scaling, fixed windows, sequence crops, and device selection
     evaluation/        Whole-signal inference and held-out metrics
     visualization/     Preparation, loss, and denoising plots
 tests/                 Synthetic fixtures and pipeline tests

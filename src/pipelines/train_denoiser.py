@@ -24,25 +24,27 @@ def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     from pipelines.reporting import write_report
     from visualization.plots import plot_loss_curves
 
-    pairs, split = load_prepared_data(version)
+    data, split = load_prepared_data(version)
     benchmark = benchmark or BENCHMARK_V1
     benchmark.check_split(
         version.preparation.paths.raw_data_dir,
         (*split.train_subjects, *split.validation_subjects),
     )
-    result = version.train(pairs, split)
+    result = version.train(data, split)
     write_report(
         version,
         "training",
         {
             "benchmark": benchmark.name,
-            "dataset": split.subset_sizes(pairs.time.size),
+            "dataset": split.subset_sizes(data.time.size),
             **result,
         },
     )
 
     losses = result["losses"]
-    figure = plot_loss_curves(losses["train"], losses["validation"])
+    figure = plot_loss_curves(
+        losses["train"], losses["validation"], result.get("steps")
+    )
     figure.savefig(version.results_dir / "loss_curve.png", dpi=150)
     if config.show_plots:
         plt.show()

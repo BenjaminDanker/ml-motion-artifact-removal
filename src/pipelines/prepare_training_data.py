@@ -1,4 +1,4 @@
-"""Prepare paired clean and noisy HbO signals from resting-state SNIRF runs."""
+"""Prepare resting HbO backgrounds or fixed training pairs from SNIRF runs."""
 
 from time import perf_counter
 
@@ -7,18 +7,20 @@ import numpy as np
 
 from benchmark.settings import BENCHMARK_V1, BenchmarkConfig
 from methods.base import Version
+from methods.sequence import SequenceVersion
 from pipelines.reporting import write_report
 from preprocessing.dataset_loading import load_resting_state_runs
 from preprocessing.hbo_cache import load_hbo_cache, save_hbo_cache
 from simulation.hrf import simulate_hrf
 from simulation.motion_artifacts import simulate_motion_artifacts
 from simulation.training_pairs import build_training_pairs, save_training_pairs
+from training.background import BackgroundSignals, save_background
 from training.splits import save_split, split_signals
 from visualization.plots import plot_example_run
 
 
 def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
-    """Prepare training pairs and a subject split for this version."""
+    """Save this version's training data and subject split."""
     start = perf_counter()
     config = version.preparation
     preprocessing = config.preprocessing
@@ -51,29 +53,40 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
 
     time = runs[0].time
     sampling_rate = 1 / time[1]
-    hrf = simulate_hrf(time.size, sampling_rate, config.hrf)
-    rng = np.random.default_rng(config.random_seed)
-    simulations = [
-        simulate_motion_artifacts(time, run.hbo.shape[1], config.artifacts, rng)
-        for run in runs
-    ]
-    pairs = build_training_pairs(runs, hrf, simulations)
-    save_training_pairs(pairs, version.training_pairs_file)
+    pairs = None
+    if isinstance(version, SequenceVersion):
+        save_background(
+            BackgroundSignals(
+                time, np.vstack([run.hbo.T for run in runs]), subject_numbers
+            ),
+            version.training_data_file,
+        )
+    else:
+        hrf = simulate_hrf(time.size, sampling_rate, config.hrf)
+        rng = np.random.default_rng(config.random_seed)
+        simulations = [
+            simulate_motion_artifacts(time, run.hbo.shape[1], config.artifacts, rng)
+            for run in runs
+        ]
+        pairs = build_training_pairs(runs, hrf, simulations)
+        save_training_pairs(pairs, version.training_pairs_file)
     save_split(split, version.data_split_file)
 
     version.results_dir.mkdir(parents=True, exist_ok=True)
-    example = runs[0]
-    figure = plot_example_run(
-        time,
-        example.hbo[:, 0],
-        hrf,
-        pairs.clean_signals[0],
-        pairs.noisy_signals[0],
-        pairs.artifact_event_mask[0],
-        example.subject_number,
-        example.run_number,
-    )
-    figure.savefig(version.results_dir / "example_simulated_run.png", dpi=150)
+    figure = None
+    if pairs is not None:
+        example = runs[0]
+        figure = plot_example_run(
+            time,
+            example.hbo[:, 0],
+            hrf,
+            pairs.clean_signals[0],
+            pairs.noisy_signals[0],
+            pairs.artifact_event_mask[0],
+            example.subject_number,
+            example.run_number,
+        )
+        figure.savefig(version.results_dir / "example_simulated_run.png", dpi=150)
     pipeline_seconds = perf_counter() - start
     report = {
         "benchmark": benchmark.name,
@@ -101,11 +114,12 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
     }
     write_report(version, "preparation", report)
     print(
-        f"Prepared {pairs.clean_signals.shape[0]} signals from {len(runs)} runs "
+        f"Prepared {subject_numbers.size} signals from {len(runs)} runs "
         f"at {sampling_rate:.3f} Hz over {time[-1]:.2f} s in {pipeline_seconds:.2f} s "
         f"({preprocessing_seconds:.2f} s for {report['source']} preprocessing)."
     )
-    if config.show_plots:
-        plt.show()
-    else:
-        plt.close(figure)
+    if figure is not None:
+        if config.show_plots:
+            plt.show()
+        else:
+            plt.close(figure)
