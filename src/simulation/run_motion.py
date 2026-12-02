@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 def _event_channels(
     channels: int, events_per_row: float, config: RunSimulationConfig,
-    rng: np.random.Generator,
+    rng: np.random.Generator, rate: float,
 ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, bool]]:
     """Yield the affected rows, signed gains, sample jitters and sharing per event."""
     if not config.shared_motion:
@@ -35,7 +35,8 @@ def _event_channels(
             yield rows, gains, np.zeros(1, int), False
             continue
         rows = np.flatnonzero(rng.random(channels) < active)
-        jitter = rng.integers(0, 2, size=rows.size)
+        max_delay = round(config.shared_delay_max_sec * rate)
+        jitter = rng.integers(0, max_delay + 1, size=rows.size)
         gains = np.exp(rng.uniform(*np.log(config.shared_gain_range), size=rows.size))
         gains[rng.random(rows.size) >= config.shared_positive_probability] *= -1
         if rows.size:
@@ -63,7 +64,10 @@ def run_artifacts(
         hbr = np.zeros_like(hbo)
         log_ratios = np.log(config.artifact_wavelength_ratio_range)
     # At or below 1 Hz the sampled band is already within the low-pass band.
-    sos = butter(3, 0.5, fs=rate, output="sos") if rate > 1 and filtered.any() else None
+    may_filter = filtered.any() or (
+        config.shared_motion and config.artifact_lowpass_probability > 0
+    )
+    sos = butter(3, 0.5, fs=rate, output="sos") if rate > 1 and may_filter else None
     log_amplitudes = np.log(config.artifact_amplitude_range_m_mm)
     log_shared_amplitudes = np.log(config.shared_amplitude_range_m_mm)
     for is_spike, event_rate, width_range in (
@@ -71,34 +75,44 @@ def run_artifacts(
         (False, config.shifts_per_second, config.shift_ramp_range_sec),
     ):
         for rows, gains, jitters, shared in _event_channels(
-            filtered.size, samples / rate * event_rate, config, rng
+            filtered.size, samples / rate * event_rate, config, rng, rate
         ):
             # A shared event's amplitude is that of its most affected channel.
             amplitude = np.exp(rng.uniform(
                 *(log_shared_amplitudes if shared else log_amplitudes)
             ))
+            # One shared movement has one waveform, low-passed in every channel or none.
+            event_filtered = (
+                rng.random() < config.artifact_lowpass_probability if shared else None
+            )
             if hbr is not None:
                 ratio = np.exp(rng.uniform(*log_ratios))
                 # For ratio 1 this OD draw maps to the original HbO amplitude.
                 od = amplitude / hbo_per_equal_od * np.array([1, ratio])
                 amplitude, hbr_amplitude = conversion @ od
             width = rng.uniform(*width_range)
+            # Channels at different places on the head see different durations.
+            widths = width * (
+                np.exp(rng.uniform(*np.log(config.shared_width_scale_range), size=rows.size))
+                if shared else np.ones(rows.size)
+            )
             if is_spike:
                 peak = rng.uniform(0, time[-1])
             else:
                 onset = int(rng.integers(samples))
-                ramp = max(1, int(np.floor(width * rate + 0.5)))
 
-            for row, gain, jitter in zip(rows, gains, jitters, strict=True):
+            for row, gain, jitter, row_width in zip(rows, gains, jitters, widths, strict=True):
                 if is_spike:
-                    event_peak = min(peak + jitter / rate, time[-1])
-                    shape = np.exp(-np.abs(time - event_peak) / width)
+                    # A delayed peak may fall after the end; its rise still shows.
+                    event_peak = peak + jitter / rate
+                    shape = np.exp(-np.abs(time - event_peak) / row_width)
                 else:
+                    ramp = max(1, int(np.floor(row_width * rate + 0.5)))
                     start = min(onset + jitter, samples - 1)
                     shape = np.zeros(samples)
                     shape[start:] = np.minimum(np.arange(samples - start) / ramp, 1)
                     events[row, start : start + ramp + 1] = True
-                if sos is not None and filtered[row]:
+                if sos is not None and (event_filtered if shared else filtered[row]):
                     shape = sosfiltfilt(sos, shape, padlen=min(12, samples - 1))
                 hbo[row] += gain * amplitude * shape
                 if hbr is not None:

@@ -22,8 +22,43 @@ from methods.sequence_inputs import (
 from training.device import select_device
 from training.normalization import center_and_scale
 
+# Random channel groupings averaged per run by multichannel models.
+CHANNEL_GROUP_REPEATS = 4
+
 if TYPE_CHECKING:
     from training.sequence import SequenceCheckpoint
+
+
+def _blend_artifacts(
+    shape: tuple[int, ...],
+    length: int,
+    predict: Callable[[slice], np.ndarray],
+) -> np.ndarray:
+    """Align artifact offsets and cross-fade overlapping windows."""
+    last = shape[-1] - length
+    starts = list(range(0, last + 1, max(1, length // 2)))
+    if starts[-1] != last:
+        starts.append(last)
+
+    blended = np.empty(shape, dtype=np.float64)
+    end = 0
+    for start in starts:
+        window = slice(start, start + length)
+        artifact = predict(window).astype(np.float64)
+        overlap = end - start
+        if overlap > 0:
+            previous = blended[..., start:end]
+            artifact += (
+                previous.mean(axis=-1, keepdims=True)
+                - artifact[..., :overlap].mean(axis=-1, keepdims=True)
+            )
+            fade_in = np.linspace(0, 1, overlap)
+            artifact[..., :overlap] = previous + fade_in * (
+                artifact[..., :overlap] - previous
+            )
+        blended[..., window] = artifact
+        end = start + length
+    return blended
 
 
 class LoadedSequenceDenoiser(Denoiser):
@@ -39,6 +74,7 @@ class LoadedSequenceDenoiser(Denoiser):
         *,
         input_mode: SequenceInputMode = "noisy",
         window_length: int | None = None,
+        channel_group: int | None = None,
     ) -> None:
         self.model = model.eval()
         self.scale = scale
@@ -48,13 +84,15 @@ class LoadedSequenceDenoiser(Denoiser):
         self.train_subjects = train_subjects
         self.input_mode = input_mode
         self.window_length = window_length
+        # Multichannel models see this many channels at once, as in training.
+        self.channel_group = channel_group
 
     def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
         return isclose(sampling_rate_hz, self.sampling_rate_hz)
 
     def minimum_samples(self, sampling_rate_hz: float) -> int:
         # TDDR-based inputs would otherwise reach the network uncorrected.
-        if self.input_mode == "noisy":
+        if self.input_mode in ("noisy", "hbo-hbr"):
             return 1
         from methods.tddr.batch import MINIMUM_SAMPLES
 
@@ -64,32 +102,22 @@ class LoadedSequenceDenoiser(Denoiser):
         self, primary: np.ndarray, auxiliary: np.ndarray | None, length: int
     ) -> np.ndarray:
         """Blend artifact estimates in the network's scaled units."""
-        last = primary.shape[-1] - length
-        starts = list(range(0, last + 1, max(1, length // 2)))
-        if starts[-1] != last:
-            starts.append(last)
-
-        blended = np.empty(primary.shape[-1], dtype=np.float64)
-        end = 0
-        for start in starts:
-            window = slice(start, start + length)
+        def predict(window: slice) -> np.ndarray:
             other = None if auxiliary is None else auxiliary[:, window]
             inputs, _ = scale_inputs(primary[:, window], other, self.scale)
             prediction = self.model(
                 torch.from_numpy(inputs).to(self._device), return_artifact=True
             )
-            artifact = prediction[0].cpu().numpy().astype(np.float64)
-            overlap = end - start
-            if overlap > 0:
-                previous = blended[start:end]
-                artifact += previous.mean() - artifact[:overlap].mean()
-                fade_in = np.linspace(0, 1, overlap)
-                artifact[:overlap] = previous + fade_in * (
-                    artifact[:overlap] - previous
-                )
-            blended[window] = artifact
-            end = start + length
-        return blended
+            return prediction[0].cpu().numpy()
+
+        return _blend_artifacts(primary.shape[-1:], length, predict)
+
+    def _check_rate(self, sampling_rate_hz: float) -> None:
+        if not self.supports_sampling_rate(sampling_rate_hz):
+            raise ValueError(
+                f"The checkpoint expects {self.sampling_rate_hz:g} Hz, "
+                f"but the signals are sampled at {sampling_rate_hz:g} Hz."
+            )
 
     @torch.no_grad()
     def denoise(
@@ -99,11 +127,11 @@ class LoadedSequenceDenoiser(Denoiser):
         *,
         signal_seconds: list[float] | None = None,
     ) -> np.ndarray:
-        if not self.supports_sampling_rate(sampling_rate_hz):
+        if self.input_mode == "hbo-hbr":
             raise ValueError(
-                f"The checkpoint expects {self.sampling_rate_hz:g} Hz, "
-                f"but the signals are sampled at {sampling_rate_hz:g} Hz."
+                "This method requires HbO and HbR. Use benchmark_v3 or denoise_run."
             )
+        self._check_rate(sampling_rate_hz)
         if signals.ndim != 2 or not signals.shape[1]:
             raise ValueError("Expected rows with at least one sample each.")
 
@@ -128,6 +156,72 @@ class LoadedSequenceDenoiser(Denoiser):
                 signal_seconds.append(perf_counter() - start)
         return denoised
 
+    @torch.no_grad()
+    def denoise_run(
+        self, hbo: np.ndarray, hbr: np.ndarray, channel_labels: np.ndarray,
+        sampling_rate_hz: float, *, signal_seconds: list[float] | None = None,
+        wavelengths: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        if self.input_mode != "hbo-hbr":
+            return super().denoise_run(
+                hbo, hbr, channel_labels, sampling_rate_hz,
+                signal_seconds=signal_seconds,
+            )
+        self._check_rate(sampling_rate_hz)
+        if hbo.ndim != 2 or hbo.shape != hbr.shape or not all(hbo.shape):
+            raise ValueError("Expected matching HbO and HbR rows with samples.")
+        signals = np.stack((hbo, hbr), axis=1)
+        output = np.empty_like(signals, dtype=np.float64)
+        if self.channel_group is not None:
+            start = perf_counter()
+            output = self._denoise_channel_groups(signals, self.channel_group)
+            if signal_seconds is not None:
+                # Report per channel, like the per-row path.
+                elapsed = perf_counter() - start
+                signal_seconds.extend([elapsed / len(signals)] * len(signals))
+            return output[:, 0], output[:, 1]
+        for row in range(len(signals)):
+            start = perf_counter()
+            output[row] = self._denoise_chromophores(signals[row])
+            if signal_seconds is not None:
+                signal_seconds.append(perf_counter() - start)
+        return output[:, 0], output[:, 1]
+
+    def _denoise_channel_groups(self, signals: np.ndarray, size: int) -> np.ndarray:
+        """Average random groups of exactly `size` channels, the training set size."""
+        channels = len(signals)
+        if channels <= size:
+            return self._denoise_chromophores(signals)
+        rng = np.random.default_rng(0)
+        total = np.zeros(signals.shape, dtype=np.float64)
+        counts = np.zeros(channels)
+        for _ in range(CHANNEL_GROUP_REPEATS):
+            order = rng.permutation(channels)
+            for start in range(0, channels, size):
+                members = order[start:start + size]
+                # Fill a short last group with channels already covered.
+                fill = rng.choice(order[:start], size - len(members), replace=False)
+                group = np.r_[members, fill]
+                total[members] += self._denoise_chromophores(signals[group])[:len(members)]
+                counts[members] += 1
+        return total / counts[:, None, None]
+
+    def _denoise_chromophores(self, signals: np.ndarray) -> np.ndarray:
+        length = self.window_length
+        scaled, mean = center_and_scale(signals, self.scale)
+        if length is not None and signals.shape[-1] > length:
+            def predict(window: slice) -> np.ndarray:
+                inputs, _ = center_and_scale(signals[..., window], self.scale)
+                tensor = torch.from_numpy(inputs[None]).to(self._device)
+                return self.model(tensor, return_artifact=True)[0].cpu().numpy()
+
+            artifact = _blend_artifacts(signals.shape, length, predict)
+            normalized = scaled - artifact.astype(scaled.dtype)
+        else:
+            tensor = torch.from_numpy(scaled[None]).to(self._device)
+            normalized = self.model(tensor)[0].cpu().numpy()
+        return normalized.astype(np.float64) * self.scale + mean
+
 
 def load_denoiser(
     path: Path,
@@ -137,6 +231,7 @@ def load_denoiser(
     *,
     input_mode: SequenceInputMode = "noisy",
     windowed_inference: bool = False,
+    channel_group: int | None = None,
 ) -> Denoiser:
     """Restore the saved architecture, trained weights, and signal scaling."""
     device = select_device(config.device)
@@ -169,7 +264,7 @@ def load_denoiser(
     train_subjects = None if subjects is None else tuple(subjects)
     loaded = LoadedSequenceDenoiser(
         model, scale, rate, device, train_subjects,
-        input_mode=input_mode, window_length=window_length,
+        input_mode=input_mode, window_length=window_length, channel_group=channel_group,
     )
     if (datasets := checkpoint.get("train_subjects_by_dataset")) is not None:
         loaded.train_subjects_by_dataset = {

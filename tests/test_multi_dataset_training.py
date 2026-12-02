@@ -10,8 +10,8 @@ import pytest
 import torch
 
 import main as cli
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
-from datasets import ds006377, ds007420
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3
+from datasets import ds005929, ds006377, ds007420
 from datasets.bids import events_path
 from methods.sequence import SequenceVersion
 from pipelines import (
@@ -394,3 +394,76 @@ def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
         (version.results_dir / "evaluation_benchmark_v1.json").read_text()
     )
     assert set(report["metrics"]) == {"simulated", "real_motion"}
+
+
+@pytest.mark.parametrize(("name", "dimensions", "returns_hbr"), [
+    ("lstm_v7", {"hidden_size": 4}, True),
+    ("unet_v7", {"widths": (8, 16, 24, 32)}, True),
+    ("mcunet_v1", {"widths": (8, 16, 24, 32), "channels_per_crop": 2}, True),
+    ("unet_v8", {"widths": (8, 16, 24, 32)}, False),
+    ("lstm_v8", {"hidden_size": 4}, False),
+    ("unet_v9", {"widths": (8, 16, 24, 32)}, False),
+])
+def test_new_sequences_prepare_train_evaluate_v3(
+    sequence_inputs: SequenceVersion,
+    version_at: Callable[[str], SequenceVersion],
+    write_run: Callable[..., Path],
+    name: str,
+    dimensions: dict[str, int | tuple[int, ...]],
+    returns_hbr: bool,
+) -> None:
+    registered = version_at(name)
+    training = registered.training
+    assert training is not None
+    version = replace(
+        registered,
+        background_sampling_rate_hz=sequence_inputs.background_sampling_rate_hz,
+        training=replace(
+            training, crop_length=32, batch_size=2, num_steps=2,
+            cosine_warmup_steps=None if training.cosine_warmup_steps is None else 1,
+            validation_batches=1, device="cpu",
+        ),
+        evaluation=replace(registered.evaluation, device="cpu"),
+        **dimensions,
+    )
+    paths = version.preparation.paths
+    split = split_signals(np.arange(1, 6), 0.8, 0.1, 42)
+    subjects = tuple(map(int, split.test_subjects))
+    benchmark = replace(BENCHMARK_V3, paths=paths, subjects=subjects, sampling_rate_hz=8)
+    motion = write_run(
+        paths.raw_data_dir / f"sub-{subjects[0]}/nirs/task-Motion_nirs.snirf",
+        has_stim=False,
+    )
+    events_path(motion).write_text("onset\n12\n")
+    added_motion = write_run(
+        paths.dataset_root(ds005929.NAME) / "sub-1/ses-1/nirs/task-MA_run-01_nirs.snirf",
+        has_stim=False, sampling_rate=50,
+    )
+    with h5py.File(added_motion, "r+") as file:
+        for key, values in file["nirs/probe"].items():
+            if "Pos" in key:
+                values[...] = values[...] / 10
+    events_path(added_motion).write_text("onset\tduration\ttrial_type\n12\t10\tNod\n")
+
+    prepare_training_data.main(version, benchmark)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        train_denoiser.main(version, benchmark)
+        evaluate_denoiser.main(version, benchmark)
+    finally:
+        torch.set_num_threads(threads)
+
+    report = json.loads((version.results_dir / "evaluation_benchmark_v3.json").read_text())
+    assert ("simulated_hbr" in report["metrics"]) == returns_hbr
+    with np.load(version.processed_dir / "denoised_benchmark_v3.npz") as output:
+        assert output["run_0_denoised_signals"].shape == output["run_0_noisy_signals"].shape
+        if returns_hbr:
+            corrected = output["run_0_denoised_hbr"]
+            assert corrected.shape == output["run_0_noisy_hbr"].shape
+            assert not np.array_equal(corrected, output["run_0_noisy_hbr"])
+    if version.channels_per_crop is not None:
+        training_report = json.loads((version.results_dir / "training.json").read_text())
+        assert training_report["skipped_runs"] == {
+            name: {"ds006377": 0, "ds007420": 0} for name in ("train", "validation")
+        }

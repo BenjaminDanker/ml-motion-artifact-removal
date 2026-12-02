@@ -19,12 +19,18 @@ from benchmark.motion import (
     find_motion_runs,
     load_motion_recording,
 )
-from benchmark.settings import BENCHMARK_V3, BenchmarkConfig, BenchmarkV2Config
+from benchmark.settings import (
+    BENCHMARK_V3,
+    BenchmarkConfig,
+    BenchmarkV2Config,
+    BenchmarkV3Config,
+)
 from benchmark.simulated import (
     SimulatedBenchmark,
     SimulatedRunBenchmark,
     load_simulated_benchmark,
 )
+from benchmark.wavelengths import recording_wavelengths, resting_sources
 from datasets import ds007420
 from methods.base import Denoiser, Version
 from pipelines.benchmark_outputs import save_outputs
@@ -40,6 +46,7 @@ def _denoise(
     description: str,
     signal_seconds: list[float],
     run_input: tuple[np.ndarray, np.ndarray] | None = None,
+    wavelengths: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, float]:
     rate = config.sampling_rate_hz
     minimum = max(method.minimum_samples(rate), config.skip_leading_samples + 2)
@@ -52,9 +59,11 @@ def _denoise(
         output_hbr = None
     else:
         hbr, channel_labels = (array.copy() for array in run_input)
+        metadata = {"wavelengths": wavelengths} if wavelengths is not None else {}
         start = perf_counter()
         output, output_hbr = method.denoise_run(
-            method_input, hbr, channel_labels, rate, signal_seconds=signal_seconds
+            method_input, hbr, channel_labels, rate,
+            signal_seconds=signal_seconds, **metadata,
         )
     elapsed = perf_counter() - start
     if output.shape != signals.shape or not np.isfinite(output).all():
@@ -67,6 +76,11 @@ def _denoise(
 
 
 def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
+    if version.requires_hbr and not isinstance(benchmark, BenchmarkV3Config):
+        raise ValueError(
+            f"{version.name} requires HbR, which {benchmark.name} does not provide. "
+            "Use --benchmark benchmark_v3."
+        )
     split = None
     if version.uses_checkpoint:
         _, split = load_prepared_data(version)
@@ -111,6 +125,13 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
     start = perf_counter()
     method = _load_method(version, benchmark)
     simulated, cache_file = load_simulated_benchmark(benchmark)
+    # Read the wavelength metadata only when it is needed, using the same
+    # recordings without changing the shared benchmark caches or fingerprints.
+    rest_sources = (
+        resting_sources(benchmark)
+        if method.requires_wavelengths and isinstance(benchmark, BenchmarkV3Config)
+        else {}
+    )
     groups = (
         [(ds007420.NAME, simulated)]
         if isinstance(simulated, SimulatedBenchmark) else simulated
@@ -131,11 +152,16 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
     denoised_hbr: dict[int, np.ndarray] = {}
     simulated_seconds = 0.0
     for index, (dataset, data) in enumerate(groups):
+        wavelengths = None
+        if rest_sources:
+            path = rest_sources[dataset, data.subject_numbers[0], data.run_numbers[0]]
+            wavelengths = recording_wavelengths(dataset, path)
         output, output_hbr, elapsed = _denoise(
             method, data.noisy_signals, benchmark,
             f"The {dataset} simulated benchmark", simulated_signal_seconds,
             (data.noisy_hbr, data.channel_labels)
             if isinstance(data, SimulatedRunBenchmark) else None,
+            wavelengths,
         )
         denoised.append(output)
         if output_hbr is not None:
@@ -156,6 +182,8 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
             motion_signal_seconds,
             (recording.preprocessed_hbr, recording.channel_labels)
             if isinstance(recording, ChromophoreMotionRecording) else None,
+            recording_wavelengths(run.dataset, run.recording_path)
+            if method.requires_wavelengths else None,
         )
         motion_seconds += elapsed
         real_results.append(MotionResult(run, recording, output, output_hbr))

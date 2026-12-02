@@ -106,14 +106,14 @@ def test_run_event_rate_and_gains(local_fraction: float) -> None:
     counts = np.zeros(channels, dtype=int)
     sizes, shared_gains, local_gains = [], [], []
     for rows, event_gains, jitter, shared in _event_channels(
-        channels, per_channel, config, np.random.default_rng(19)
+        channels, per_channel, config, np.random.default_rng(19), 8
     ):
         counts[rows] += 1
         sizes.append(rows.size)
         (shared_gains if shared else local_gains).extend(event_gains)
         if shared and rows.size:
             assert np.abs(event_gains).max() == 1
-        assert np.all((0 <= jitter) & (jitter <= 1))
+        assert np.all((0 <= jitter) & (jitter <= round(config.shared_delay_max_sec * 8)))
         assert shared or rows.size == 1
     np.testing.assert_allclose(counts, per_channel, rtol=0.06)
     if local_fraction == 0:
@@ -133,7 +133,7 @@ def test_run_event_rate_and_gains(local_fraction: float) -> None:
 
 def test_shared_events_reach_every_channel_by_default() -> None:
     config = RunSimulationConfig(shared_motion=True, local_event_fraction=0)
-    for rows, _, _, shared in _event_channels(9, 3, config, np.random.default_rng(2)):
+    for rows, _, _, shared in _event_channels(9, 3, config, np.random.default_rng(2), 8):
         assert shared and rows.size == 9
 
 
@@ -145,11 +145,12 @@ def test_shared_events_have_one_shape_and_at_most_one_sample_of_jitter(
     rate = 8
     config = RunSimulationConfig(
         hrf_free_fraction=1, shared_motion=True, local_event_fraction=0,
-        shared_active_probability=0.5,
+        shared_active_probability=0.5, shared_width_scale_range=(1, 1),
+        shared_delay_max_sec=1 / 8,
         artifact_lowpass_probability=0, spikes_per_second=(family == "spike"),
         shifts_per_second=(family == "shift"),
     )
-    rng = Mock(wraps=np.random.default_rng(3))
+    rng = Mock(wraps=np.random.default_rng(6))
     rng.poisson.side_effect = lambda mean: int(mean > 0)
     shared = simulate_run(background, rate, rng, config).hbo
     active = shared.artifact_event_mask.any(axis=1)
@@ -194,3 +195,23 @@ def test_two_chromophore_motion_filters_both_and_accepts_slow_short_blocks() -> 
     )
     assert np.isfinite(slow.hbo.noisy_signals).all()
     assert np.isfinite(slow.hbr.noisy_signals).all()
+
+
+def test_shared_shift_ramps_vary_per_channel_within_bounds() -> None:
+    rate, channels = 8, 40
+    config = RunSimulationConfig(
+        hrf_free_fraction=1, shared_motion=True, local_event_fraction=0,
+        artifact_lowpass_probability=0, spikes_per_second=0, shifts_per_second=1,
+        shift_ramp_range_sec=(1, 1),
+    )
+    rng = Mock(wraps=np.random.default_rng(4))
+    rng.poisson.side_effect = lambda mean: int(mean > 0)
+    motion = simulate_run(np.zeros((channels, 400)), rate, rng, config).hbo
+    rows = motion.noisy_signals / motion.noisy_signals[:, -1:]
+    # A ramp's first sample is 0, so it starts one sample before the first rise.
+    starts = (rows > 0).argmax(axis=1) - 1
+    ramps = (rows >= 1 - 1e-12).argmax(axis=1) - starts
+    assert np.ptp(starts) > 0 and starts.max() - starts.min() <= config.shared_delay_max_sec * rate
+    low, high = config.shared_width_scale_range
+    assert np.ptp(ramps) > 0
+    assert np.all((ramps >= np.floor(low * rate + 0.5)) & (ramps <= np.floor(high * rate + 0.5)))

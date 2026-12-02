@@ -31,15 +31,23 @@ significant change from the previous version.
 | `lstm_v4_real-artifacts` | The two-dataset LSTM trained with a mix of synthetic and recorded artifacts |
 | `lstm_v5_tddr-first` | TDDR followed by a bidirectional LSTM that removes the remaining artifact |
 | `lstm_v6_tddr-input` | A bidirectional LSTM that uses noisy and TDDR-corrected inputs |
+| `lstm_v7_hbo-hbr` | The two-dataset LSTM that corrects HbO and HbR together per channel |
+| `lstm_v8_long-cosine` | The two-dataset LSTM with 72,000 steps and a warm-up and cosine learning-rate schedule |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
 | `unet_v3_real-artifacts` | The two-dataset U-Net trained with a mix of synthetic and recorded artifacts |
 | `unet_v4_windowed` | The `unet_v2_two-datasets` checkpoint with windowed inference |
 | `unet_v5_tddr-first` | TDDR followed by a windowed U-Net that removes the remaining artifact |
 | `unet_v6_tddr-input` | A windowed U-Net that uses noisy and TDDR-corrected inputs |
+| `unet_v7_hbo-hbr` | A two-dataset windowed U-Net that corrects HbO and HbR together per channel |
+| `unet_v8_transformer-bottleneck` | A windowed U-Net with two transformer layers over time at the bottleneck |
+| `unet_v9_long-cosine` | A two-dataset windowed U-Net with 72,000 steps and a warm-up and cosine learning-rate schedule |
+| `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
+| `cbsi_v1_correlation` | Correlation-based signal improvement on HbO and HbR (Cui et al. 2010) |
+| `pca_v1_tpca` | Cedalion's recursive targeted PCA on both optical-density wavelengths (Yücel et al. 2014) |
 | `none_v1_uncorrected` | Identity baseline |
 
 All versions use the same resting HbO preprocessing. The published
@@ -114,9 +122,9 @@ recursively for `*.snirf` and sends both preprocessed chromophores for each
 whole recording to the method's run-level interface.
 `lstm_v1_last-sample` uses SplineSG in preprocessing and passes through its
 first `window_size - 1` samples. The other methods use only the low-pass filter
-in preprocessing before their HbO correction. Learned versions run at their
-checkpoint's sampling rate. TDDR, SplineSG, wavelet, and the identity baseline use the
-recording's sampling rate by default. The stage skips recordings with no surviving
+in preprocessing before correction. Learned versions run at their checkpoint's
+sampling rate. Classical methods and the identity baseline use the recording's
+sampling rate by default. The stage skips recordings with no surviving
 channels or too few samples for preprocessing or correction. If the original LSTM
 checkpoint lacks a sampling rate, retrain with `uv run main.py train lstm_v1`.
 
@@ -171,7 +179,8 @@ Each input and target is centred on its own crop mean and scaled by dividing
 by `1e-4` M·mm. The network predicts the artifact, which is subtracted from
 the input. The loss is mean squared error after removing each crop's mean error.
 The original sequence versions use AdamW for 8,000 steps and the new versions
-use 24,000 steps. All use a learning rate of `1e-3` and weight decay of `1e-4`.
+use 24,000 steps. The standard learning rate is a constant `1e-3` and the
+weight decay is `1e-4`.
 Every 200 steps and at the end of training they evaluate the same eight batches
 of 64 crops, drawn once with the same sampling scheme over validation subjects
 using a separate seed. The checkpoint keeps the weights from the step with the
@@ -186,9 +195,10 @@ eight. All sequence versions correct the signal from the first sample.
 
 ### Windowed U-Net inference
 
-`unet_v4_windowed` and the two TDDR + U-Net versions use windows of the
-checkpoint's training crop length, with a 50% overlap and the last window
-aligned to the end. They centre and scale each window like a training crop.
+`unet_v4_windowed` and subsequent U-Net versions, including `mcunet_v1`,
+use windows of the checkpoint's training crop length, with a 50% overlap
+and the last window aligned to the end. They centre and scale each window
+like a training crop.
 Before blending, they shift each artifact estimate to match the mean of the
 blended estimate over the overlap. The first estimate keeps its offset. A
 linear cross-fade blends the overlap, and the model subtracts the assembled
@@ -217,6 +227,58 @@ through the TDDR step because its filter needs more samples.
 Both modes train against the clean crop with the same offset-invariant loss.
 Sequence checkpoints record the input mode. Checkpoints saved before this
 setting was added load in the noisy-only mode.
+
+### HbO + HbR and attention versions
+
+`lstm_v7_hbo-hbr` and `unet_v7_hbo-hbr` use the two-dataset training
+settings for 24,000 steps. Each crop uses cached HbO and HbR from one row.
+The simulation adds an HbR response and draws each motion artifact at both
+wavelengths in optical density, independently across rows. Each chromophore
+is centred on its own crop mean and uses the same scale. The network predicts
+an artifact for each chromophore, and the loss sums their offset-free MSEs.
+Windowed inference aligns and blends each chromophore's artifact separately.
+
+`mcunet_v1_channel-attention` trains for 24,000 steps on batches of four run
+crops. Sampling picks a dataset, a subject, and a run, then draws 16 distinct
+surviving channels over one common interval. The training report counts runs
+skipped for having fewer than 16 channels in each dataset and subset. The
+simulation uses the calibrated shared-motion settings below with HbR responses
+and optical-density artifacts. A shared U-Net processes each channel's two
+chromophores. At each downsampled time step, two pre-norm transformer layers
+with four heads and dropout of 0.1 attend across channels. Inference keeps the
+training set size: it splits a run's channels into random groups of exactly 16
+(topping up the last group with channels already covered), repeats this over
+four random groupings, and averages each channel's outputs, while windowing
+over time. Runs with 16 or fewer channels run as one group.
+
+`unet_v8_transformer-bottleneck` uses the single-HbO two-dataset training
+settings for 24,000 steps. It applies two pre-norm transformer layers with
+four heads and dropout of 0.1 to the 64 time tokens in each 512-sample crop.
+The bottleneck adds sinusoidal time positions. Both transformer bottlenecks
+use the U-Net bottleneck width and a feed-forward width four times as large.
+
+`lstm_v8_long-cosine` and `unet_v9_long-cosine` extend their single-HbO
+two-dataset training to 72,000 steps. The learning rate warms up linearly
+to `1e-3` at step 1,000, then decays by cosine to `1e-5` at step 72,000.
+Set `SequenceTrainingConfig.cosine_warmup_steps` to enable this schedule.
+
+### Two-chromophore classical baselines
+
+`cbsi_v1_correlation` computes `alpha = std(HbO) / std(HbR)` for each
+channel. Corrected HbO is `(HbO - alpha * HbR) / 2` and corrected HbR is
+`-corrected_HbO / alpha`. A channel passes through when either chromophore
+is constant.
+
+`pca_v1_tpca` uses the run's original wavelengths and the inverse of the
+preprocessing conversion to reconstruct optical density. Cedalion detects
+motion over 0.5 seconds and masks one second on either side. The recursive
+PCA defaults use a standard-deviation multiplier of 20, an amplitude
+threshold of 5 OD, a cumulative variance threshold of 0.97, and up to five
+passes. Correction stops when there are no usable motion samples for PCA.
+The corrected optical density is converted back to HbO and HbR.
+
+These baselines, both `*_v7_hbo-hbr` versions, and `mcunet_v1` require
+HbR. Evaluate them with `benchmark_v3`.
 
 ## benchmark_v1
 
@@ -296,13 +358,20 @@ channel gains and filtering. V3 applies the v2 0.5 Hz filter to both
 chromophores. At sampling rates of 1 Hz or below, the sampled band is already
 within the low-pass band.
 
-A shared event draws one spike decay or shift ramp. Each channel has a 30%
-chance of zero gain. Otherwise its gain magnitude is log-uniform from 0.1 to
-1, its sign is positive with 70% probability, and its timing has 0–1 samples
-of jitter. A fraction `f` of events (30% by default) select a single channel
-uniformly. For `n` channels and a target per-channel event rate `λ`, the run
-draws each event type at rate `n*λ / ((1−f)*0.7*n + f)`. The denominator is the
-expected number of channels hit by each event. This preserves v2's mean rates
+A shared event draws one spike decay or shift ramp and reaches every channel
+by default. Its peak amplitude is drawn log-uniformly from 1.5e-4 to 3e-3
+M·mm before wavelength-ratio variation. Each channel draws a log-uniform
+gain magnitude from 0.05 to 1, a positive sign with 65% probability, a delay
+of 0–1 s, and a log-uniform duration scale of 0.5–2 for its spike decay or
+shift ramp, since channels at different places on the head move differently.
+The gain magnitudes are normalized so that the largest is 1. Whether the event
+is low-passed is drawn once per event, so all its channels match. These
+settings were calibrated on the instructed movements of the ds007420 training
+subjects. A fraction `f` of events (30% by default) select a single
+channel uniformly and use the original amplitude bounds. For `n` channels
+and a target per-channel event rate `λ`, the run draws each event type at
+rate `n*λ / ((1−f)*n + f)` with the defaults. The denominator is the expected
+number of channels hit by each event. This preserves v2's mean rates
 of one spike per 30 seconds and one shift per 60 seconds on each channel.
 
 ## Outputs
@@ -353,8 +422,9 @@ of one spike per 30 seconds and one shift per 60 seconds on each channel.
 - `results/<version>/denoised/<stem>_denoised.npz` stores `time` in seconds
   from the recording's first sample, `channel_labels`, `preprocessed_hbo`,
   `denoised_hbo`, and `sampling_rate_hz`. Both HbO arrays are in M·mm with
-  shape (time, channel). The matching PNG overlays the channel with the
-  largest RMS change. Recordings in one invocation need distinct file stems.
+  shape (time, channel). Methods that return HbR also save `preprocessed_hbr`
+  and `denoised_hbr` in the same units and layout. The matching PNG overlays
+  the channel with the largest RMS change. Recordings in one invocation need distinct file stems.
   Use `--output-dir` to write both files elsewhere.
 
 ## Adding a version
@@ -374,8 +444,10 @@ For a new family, implement the `Version` and `Denoiser` interfaces in
 sampling rate and returns an array of the same shape. V3 and the `denoise`
 stage call `denoise_run(hbo, hbr, channel_labels, sampling_rate_hz)` with both
 M·mm arrays in (channels, samples) order. It returns a pair containing corrected
-HbO and either corrected HbR or `None`. The default calls `denoise` on the HbO
-rows. V1 and v2 call `denoise` directly. Learned versions
+HbO and either corrected HbR or `None`. Methods that need the two recording
+wavelengths receive them through the `wavelengths` keyword. The default path
+calls `denoise` on the HbO rows. V1 and v2 call `denoise` directly for methods
+that support HbO-only evaluation. Learned versions
 provide training settings and a training method that saves the checkpoint
 to the version's results directory. Import heavy dependencies inside the
 family's training or loading entry points, then add its `VERSIONS` to

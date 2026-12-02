@@ -1,6 +1,7 @@
-"""Train sequence models on freshly simulated crops of resting HbO."""
+"""Train sequence models on freshly simulated crops of resting signals."""
 
 from collections.abc import Callable
+from functools import partial
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,10 +23,13 @@ from methods.sequence_inputs import (
 from simulation.artifact_bank import ArtifactBank
 from simulation.randomized import RandomizedSimulationConfig, simulate_randomized
 from simulation.real_artifact_simulation import simulate_with_artifact_bank
+from simulation.run import RunSimulationConfig
 from training.background import Background, RaggedBackground
-from training.crops import BalancedCropSampler
+from training.chromophores import chromophore_batch
+from training.crops import BalancedCropSampler, BalancedRunCropSampler
 from training.device import select_device
 from training.normalization import center_and_scale
+from training.schedules import warmup_cosine_rate
 from training.splits import PreparedSplit, SignalSplit
 
 
@@ -66,6 +70,11 @@ def demeaned_mse(
     return (error - error.mean(dim=-1, keepdim=True)).square().mean()
 
 
+def chromophore_mse(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Sum the offset-free mean squared errors of the chromophores."""
+    return demeaned_mse(prediction, target) * prediction.shape[-2]
+
+
 def _check_split(split: SignalSplit, *, allow_missing_rows: bool = False) -> None:
     """Require each subset to contain exactly the rows of its own subjects."""
     assigned = np.concatenate(
@@ -95,10 +104,13 @@ def _check_split(split: SignalSplit, *, allow_missing_rows: bool = False) -> Non
 
 @torch.no_grad()
 def _validation_loss(
-    model: nn.Module, batches: list[tuple[torch.Tensor, torch.Tensor]]
+    model: nn.Module, batches: list[tuple[torch.Tensor, torch.Tensor]],
+    loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
 ) -> float:
     model.eval()
-    losses = [demeaned_mse(model(x), y).item() for x, y in batches]
+    if loss_fn is None:
+        loss_fn = demeaned_mse
+    losses = [loss_fn(model(x), y).item() for x, y in batches]
     return sum(losses) / len(losses)
 
 
@@ -111,6 +123,7 @@ def train(
     checkpoint_file: Path,
     *,
     input_mode: SequenceInputMode = "noisy",
+    channels_per_crop: int | None = None,
     dataset_weights: tuple[float, ...] | None = None,
     artifact_banks: dict[str, ArtifactBank] | None = None,
     artifact_bank_fraction: float = 0.5,
@@ -125,15 +138,48 @@ def train(
         raise ValueError("Step, batch and validation counts must be positive.")
     if not isfinite(config.scale) or config.scale <= 0:
         raise ValueError("Sequence scaling requires a finite, positive scale.")
+    warmup = config.cosine_warmup_steps
+    if warmup is not None and (
+        warmup < 0 or max(1, warmup) >= config.num_steps
+        or not isfinite(config.learning_rate)
+        or not 0 < config.cosine_min_learning_rate <= config.learning_rate
+    ):
+        raise ValueError(
+            "Cosine decay needs valid learning rates and steps after warm-up."
+        )
+
+    both = input_mode == "hbo-hbr"
+    if both and (
+        not isinstance(background, RaggedBackground) or background.hbr is None
+        or background.wavelengths is None
+    ):
+        raise ValueError("Prepare a ragged background with HbR and wavelengths first.")
+    if channels_per_crop is not None and not both:
+        raise ValueError("Multichannel crops require HbO and HbR.")
+    loss_fn = chromophore_mse if both else demeaned_mse
+    validate = partial(_validation_loss, loss_fn=loss_fn) if both else _validation_loss
+    samplers: dict[str, BalancedCropSampler | BalancedRunCropSampler] = {}
+    skipped_runs: dict[str, dict[str, int]] = {}
     if isinstance(background, RaggedBackground) and isinstance(split, dict):
         for subset in split.values():
             _check_split(subset, allow_missing_rows=True)
-        samplers = {
-            name: BalancedCropSampler(
-                background, split, name, config.crop_length, dataset_weights
-            )
-            for name in ("train", "validation")
-        }
+        for name in ("train", "validation"):
+            if channels_per_crop is None:
+                samplers[name] = BalancedCropSampler(
+                    background, split, name, config.crop_length, dataset_weights
+                )
+            else:
+                sampler = BalancedRunCropSampler(
+                    background, split, name, config.crop_length, channels_per_crop,
+                    dataset_weights,
+                )
+                samplers[name] = sampler
+                skipped_runs[name] = sampler.skipped_runs
+                for dataset, count in sampler.skipped_runs.items():
+                    print(
+                        f"{dataset} {name}: skipped {count} runs with fewer than "
+                        f"{channels_per_crop} surviving channels."
+                    )
         rate = background.sampling_rate_hz
     elif (
         isinstance(split, SignalSplit) and not isinstance(background, RaggedBackground)
@@ -143,13 +189,17 @@ def train(
         if not np.array_equal(background.subject_numbers, split.signal_subjects):
             raise ValueError("Split rows must match their assigned subjects.")
         _check_split(split)
-        samplers = {}
         rate = float(1 / (background.time[1] - background.time[0]))
     else:
         raise ValueError("Background and split formats differ.")
     simulation_config = RandomizedSimulationConfig(
         artifact_lowpass_probability=config.artifact_lowpass_probability
     )
+    chromophore_config = RunSimulationConfig(
+        hbr_hrf=True, chromophore_artifacts=True,
+        shared_motion=channels_per_crop is not None,
+        artifact_lowpass_probability=config.artifact_lowpass_probability,
+    ) if both else None
     start = perf_counter()
     device = select_device(config.device)
     torch.manual_seed(config.random_seed)
@@ -163,13 +213,25 @@ def train(
     def batch(
         subset: str, rng: np.random.Generator
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if chromophore_config is not None:
+            assert isinstance(background, RaggedBackground)
+            inputs, clean = chromophore_batch(
+                background, samplers[subset], config.batch_size, config.scale,
+                chromophore_config, rng,
+            )
+            return (
+                torch.from_numpy(inputs).to(device),
+                torch.from_numpy(clean).to(device),
+            )
         if isinstance(split, SignalSplit):
             crops = sample_crops(
                 background.signals, getattr(split, subset),
                 config.crop_length, config.batch_size, rng,
             )
         else:
-            crops = samplers[subset].sample(config.batch_size, rng)
+            sampler = samplers[subset]
+            assert isinstance(sampler, BalancedCropSampler)
+            crops = sampler.sample(config.batch_size, rng)
         if artifact_banks:
             simulation = simulate_with_artifact_bank(
                 crops, rate, rng, simulation_config, bank=artifact_banks[subset],
@@ -201,8 +263,13 @@ def train(
     model.train()
     for step in range(1, config.num_steps + 1):
         inputs, clean = batch("train", train_rng)
+        if warmup is not None:
+            optimizer.param_groups[0]["lr"] = warmup_cosine_rate(
+                step, config.num_steps, warmup,
+                config.learning_rate, config.cosine_min_learning_rate,
+            )
         optimizer.zero_grad()
-        loss = demeaned_mse(model(inputs), clean)
+        loss = loss_fn(model(inputs), clean)
         loss.backward()
         optimizer.step()
         loss_sum += loss.item()
@@ -210,7 +277,7 @@ def train(
         if step % config.validation_interval and step != config.num_steps:
             continue
         train_loss = loss_sum / (step - (steps[-1] if steps else 0))
-        validation_loss = _validation_loss(model, validation)
+        validation_loss = validate(model, validation)
         if not isfinite(train_loss) or not isfinite(validation_loss):
             raise FloatingPointError(f"Non-finite loss at step {step}.")
         if validation_loss < best_loss:
@@ -263,13 +330,16 @@ def train(
         f"Training took {training_seconds:.2f} s on {device}. "
         f"Saved the weights from step {best_step} to {checkpoint_file}."
     )
-    return {
-        "device": str(device),
-        "losses": {"train": train_losses, "validation": validation_losses},
-        "steps": steps,
-        "best_step": best_step,
-        "timings": {
+    result = TrainingResult(
+        device=str(device),
+        losses={"train": train_losses, "validation": validation_losses},
+        steps=steps,
+        best_step=best_step,
+        timings={
             "training_seconds": training_seconds,
             "check_seconds": check_seconds,
         },
-    }
+    )
+    if skipped_runs:
+        result["skipped_runs"] = skipped_runs
+    return result

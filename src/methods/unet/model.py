@@ -23,6 +23,7 @@ class ResidualUNet(nn.Module):
         self,
         widths: tuple[int, ...] = (32, 64, 128, 256),
         input_channels: int = 1,
+        output_channels: int = 1,
     ) -> None:
         super().__init__()
         encoder_widths = (input_channels, *widths[:-1])
@@ -39,25 +40,37 @@ class ResidualUNet(nn.Module):
         self.decoder = nn.ModuleList(
             _conv_block(2 * width, width) for width in decoder_widths[1:]
         )
-        self.head = nn.Conv1d(widths[0], 1, kernel_size=1)
+        self.head = nn.Conv1d(widths[0], output_channels, kernel_size=1)
         self.downsampling_factor = 2 ** (len(widths) - 1)
+
+    def attend(self, features: torch.Tensor) -> torch.Tensor:
+        """Transform bottleneck features before decoding."""
+        return features
 
     def forward(
         self, inputs: torch.Tensor, *, return_artifact: bool = False
     ) -> torch.Tensor:
         channels = inputs.unsqueeze(1) if inputs.ndim == 2 else inputs
         length = channels.shape[-1]
+        batch_shape = channels.shape[:-2]
         padding = (-length) % self.downsampling_factor
-        features = F.pad(channels, (0, padding), mode="replicate")
+        features = F.pad(channels.flatten(0, -3), (0, padding), mode="replicate")
         skips = []
         for block in self.encoder:
             features = block(features)
             skips.append(features)
             features = F.max_pool1d(features, 2)
         features = self.bottleneck(features)
+        features = self.attend(
+            features.reshape(*batch_shape, *features.shape[-2:])
+        ).flatten(0, -3)
         for upsample, block, skip in zip(
             self.upsample, self.decoder, reversed(skips)
         ):
             features = block(torch.cat((upsample(features), skip), dim=1))
-        artifact = self.head(features)[:, 0, :length]
-        return artifact if return_artifact else channels[:, 0] - artifact
+        artifact = self.head(features)[..., :length]
+        artifact = artifact.reshape(*batch_shape, self.head.out_channels, length)
+        primary = channels[..., :self.head.out_channels, :]
+        if self.head.out_channels == 1:
+            artifact, primary = artifact.squeeze(-2), primary.squeeze(-2)
+        return artifact if return_artifact else primary - artifact

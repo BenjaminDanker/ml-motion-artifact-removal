@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class UNetVersion(SequenceVersion):
     widths: tuple[int, ...] = (32, 64, 128, 256)
+    temporal_attention: bool = False
 
     def model_spec(self) -> tuple[Callable[..., nn.Module], ModelSettings]:
         from methods.unet.model import ResidualUNet
@@ -25,6 +26,12 @@ class UNetVersion(SequenceVersion):
         settings: ModelSettings = {"widths": self.widths}
         if self.input_channels != 1:
             settings["input_channels"] = self.input_channels
+        if self.requires_hbr:
+            settings["output_channels"] = 2
+        if self.temporal_attention:
+            from methods.unet.attention import TemporalAttentionUNet
+
+            return TemporalAttentionUNet, settings
         return ResidualUNet, settings
 
 
@@ -60,5 +67,17 @@ VERSIONS = (
     replace(
         TWO_DATASETS, name="unet_v6_tddr-input",
         input_mode="tddr-input", windowed_inference=True,
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v7_hbo-hbr",
+        input_mode="hbo-hbr", windowed_inference=True,
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v8_transformer-bottleneck",
+        temporal_attention=True, windowed_inference=True,
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v9_long-cosine", windowed_inference=True,
+        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
     ),
 )

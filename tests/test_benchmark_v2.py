@@ -216,6 +216,25 @@ def test_benchmark_v3_caches_full_runs_and_scores_hbr(
     assert changed_cache != cache
 
 
+@pytest.mark.parametrize("name", ["cbsi_v1", "pca_v1"])
+def test_two_chromophore_baselines_evaluate_on_shared_v3_inputs(
+    benchmark_inputs: tuple[Version, int, Path],
+    version_at: Callable[[str], Version],
+    name: str,
+) -> None:
+    version = version_at(name)
+    _, subject, _ = benchmark_inputs
+    config = replace(
+        BENCHMARK_V3, paths=version.preparation.paths, subjects=(subject,),
+        sampling_rate_hz=8,
+    )
+    _, cache = simulated.load_simulated_benchmark(config)
+    evaluate_denoiser.main(version, config)
+    report = json.loads((version.results_dir / "evaluation_benchmark_v3.json").read_text())
+    assert report["benchmark_inputs"]["simulated"] == cache.stem
+    assert "simulated_hbr" in report["metrics"]
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     ([], "benchmark_v3"),
     (["--benchmark", "benchmark_v1"], "benchmark_v1"),

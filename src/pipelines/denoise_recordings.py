@@ -32,7 +32,7 @@ def _find_recordings(paths: Sequence[Path]) -> list[Path]:
 def main(
     version: Version, paths: Sequence[Path], output_dir: Path | None = None
 ) -> None:
-    """Save the preprocessed and denoised HbO on a uniform time grid."""
+    """Save preprocessed and denoised chromophores on a uniform time grid."""
     start = perf_counter()
     config = version.denoising
     if output_dir is None:
@@ -84,14 +84,21 @@ def main(
 
         preprocessed_hbo = interpolate_hbo(source_time, converted.hbo, time)
         preprocessed_hbr = interpolate_hbo(source_time, converted.hbr, time)
-        corrected, _ = method.denoise_run(
+        metadata = {}
+        if method.requires_wavelengths:
+            metadata["wavelengths"] = converted.wavelengths
+        corrected, corrected_hbr = method.denoise_run(
             preprocessed_hbo.T.copy(), preprocessed_hbr.T, channel_labels,
-            sampling_rate_hz,
+            sampling_rate_hz, **metadata,
         )
         denoised_hbo = corrected.T
 
         output_dir.mkdir(parents=True, exist_ok=True)
         output = output_dir / f"{path.stem}_denoised.npz"
+        hbr_output = {} if corrected_hbr is None else {
+            "preprocessed_hbr": preprocessed_hbr,
+            "denoised_hbr": corrected_hbr.T,
+        }
         np.savez(
             output,
             time=time,
@@ -99,6 +106,7 @@ def main(
             preprocessed_hbo=preprocessed_hbo,
             denoised_hbo=denoised_hbo,
             sampling_rate_hz=sampling_rate_hz,
+            **hbr_output,
         )
         figure = plot_recording_denoising(
             time, preprocessed_hbo, denoised_hbo, channel_labels, version.family.upper()

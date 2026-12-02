@@ -6,7 +6,7 @@ import numpy as np
 
 from training.normalization import center_and_scale
 
-SequenceInputMode = Literal["noisy", "tddr-first", "tddr-input"]
+SequenceInputMode = Literal["noisy", "tddr-first", "tddr-input", "hbo-hbr"]
 
 
 def input_signals(
@@ -15,6 +15,8 @@ def input_signals(
     """Return the signal to correct and an optional second input channel."""
     if mode == "noisy":
         return noisy, None
+    if mode == "hbo-hbr":
+        raise ValueError("The HbO/HbR input mode requires both chromophores.")
 
     from methods.tddr.batch import tddr_batch
 

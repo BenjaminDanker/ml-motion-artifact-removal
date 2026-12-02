@@ -31,9 +31,14 @@ def write_report(version: Version, stage: str, report: dict[str, object]) -> Non
         for key, default in (
             ("artifact_bank", None), ("input_mode", "noisy"),
             ("windowed_inference", False),
+            ("channels_per_crop", None), ("temporal_attention", False),
         ):
-            if settings[key] == default:
-                settings.pop(key)
+            if settings.get(key) == default:
+                settings.pop(key, None)
+        training = settings["training"]
+        if training is not None and training["cosine_warmup_steps"] is None:
+            training.pop("cosine_warmup_steps")
+            training.pop("cosine_min_learning_rate")
     name = settings.pop("name")
     family = settings.pop("family")
     head = _git_output("rev-parse", "HEAD")

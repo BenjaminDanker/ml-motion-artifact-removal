@@ -31,6 +31,12 @@ class RunSimulationConfig(RandomizedSimulationConfig):
     shared_gain_range: tuple[float, float] = (0.05, 1)
     shared_active_probability: float = 1.0
     shared_positive_probability: float = 0.65
+    # Per channel, a real movement's waveform matches the strongest channel's
+    # with median |r| 0.87 (25th percentile 0.64), offset by a median 0.23 s
+    # and lasting 0.7-2.3 times as long (10th-90th percentile). These ranges
+    # give median |r| 0.93 without and 0.71 with modest background signal.
+    shared_delay_max_sec: float = 1.0
+    shared_width_scale_range: tuple[float, float] = (0.5, 2.0)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -40,9 +46,14 @@ class RunSimulationConfig(RandomizedSimulationConfig):
             raise ValueError("Shared active probability must be in (0, 1].")
         if not 0 <= self.shared_positive_probability <= 1:
             raise ValueError("Shared positive probability must be between 0 and 1.")
-        for low, high in (self.shared_amplitude_range_m_mm, self.shared_gain_range):
+        if not 0 <= self.shared_delay_max_sec < np.inf:
+            raise ValueError("Shared delay must be finite and nonnegative.")
+        for low, high in (
+            self.shared_amplitude_range_m_mm, self.shared_gain_range,
+            self.shared_width_scale_range,
+        ):
             if not 0 < low <= high < np.inf:
-                raise ValueError("Shared amplitude and gain bounds must be positive.")
+                raise ValueError("Shared amplitude, gain and width bounds must be positive.")
         low, high = self.hbr_delay_range_sec
         if not 0 <= low <= high < np.inf:
             raise ValueError("HbR delay bounds must be finite, ordered and nonnegative.")

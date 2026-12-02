@@ -4,8 +4,11 @@ import re
 from collections.abc import Iterable
 
 from methods.base import Version
+from methods.cbsi.versions import VERSIONS as CBSI_VERSIONS
 from methods.lstm.versions import VERSIONS as LSTM_VERSIONS
+from methods.mcunet.versions import VERSIONS as MCUNET_VERSIONS
 from methods.none.versions import VERSIONS as NONE_VERSIONS
+from methods.pca.versions import VERSIONS as PCA_VERSIONS
 from methods.splinesg.versions import VERSIONS as SPLINESG_VERSIONS
 from methods.tddr.versions import VERSIONS as TDDR_VERSIONS
 from methods.unet.versions import VERSIONS as UNET_VERSIONS
@@ -57,9 +60,12 @@ REGISTRY = VersionRegistry(
     (
         *LSTM_VERSIONS,
         *UNET_VERSIONS,
+        *MCUNET_VERSIONS,
         *TDDR_VERSIONS,
         *SPLINESG_VERSIONS,
         *WAVELET_VERSIONS,
+        *CBSI_VERSIONS,
+        *PCA_VERSIONS,
         *NONE_VERSIONS,
     )
 )

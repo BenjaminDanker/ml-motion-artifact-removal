@@ -64,6 +64,8 @@ class BidirectionalLSTMVersion(SequenceVersion):
         }
         if self.input_channels != 1:
             settings["input_channels"] = self.input_channels
+        if self.requires_hbr:
+            settings["output_channels"] = 2
         return BidirectionalLSTM, settings
 
 
@@ -90,4 +92,9 @@ VERSIONS = (
     ),
     replace(TWO_DATASETS, name="lstm_v5_tddr-first", input_mode="tddr-first"),
     replace(TWO_DATASETS, name="lstm_v6_tddr-input", input_mode="tddr-input"),
+    replace(TWO_DATASETS, name="lstm_v7_hbo-hbr", input_mode="hbo-hbr"),
+    replace(
+        TWO_DATASETS, name="lstm_v8_long-cosine",
+        training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    ),
 )

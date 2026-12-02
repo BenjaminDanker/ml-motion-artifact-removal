@@ -44,10 +44,15 @@ class SequenceVersion(Version):
     artifact_bank: ArtifactBankConfig | None = None
     input_mode: SequenceInputMode = "noisy"
     windowed_inference: bool = False
+    channels_per_crop: int | None = None
+
+    @property
+    def requires_hbr(self) -> bool:
+        return self.input_mode == "hbo-hbr"
 
     @property
     def input_channels(self) -> int:
-        return 2 if self.input_mode == "tddr-input" else 1
+        return 2 if self.input_mode in ("tddr-input", "hbo-hbr") else 1
 
     @property
     def training_data_file(self) -> Path:
@@ -69,6 +74,7 @@ class SequenceVersion(Version):
             config,
             input_mode=self.input_mode,
             windowed_inference=self.windowed_inference,
+            channel_group=self.channels_per_crop,
         )
 
     def load_artifact_banks(
@@ -124,6 +130,7 @@ class SequenceVersion(Version):
             model_settings,
             self.checkpoint_file,
             input_mode=self.input_mode,
+            channels_per_crop=self.channels_per_crop,
             dataset_weights=self.background_weights,
             artifact_banks={name: bank for name, (bank, _) in banks.items()},
             artifact_bank_fraction=fraction,

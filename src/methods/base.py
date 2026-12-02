@@ -32,6 +32,7 @@ class Denoiser(ABC):
     passthrough_samples: int = 0
     train_subjects: tuple[int, ...] | None = None
     train_subjects_by_dataset: dict[str, tuple[int, ...]] | None = None
+    requires_wavelengths: bool = False
 
     def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
         """Return whether the method can correct signals at this rate."""
@@ -59,9 +60,28 @@ class Denoiser(ABC):
         sampling_rate_hz: float,
         *,
         signal_seconds: list[float] | None = None,
+        wavelengths: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None]:
-        """Correct a run in (channels, samples) order and optionally return HbR."""
+        """Correct a run in (channels, samples) order and optionally return HbR.
+
+        Wavelengths in nm are supplied to methods that need optical density.
+        """
         return self.denoise(hbo, sampling_rate_hz, signal_seconds=signal_seconds), None
+
+
+class ChromophoreDenoiser(Denoiser):
+    """Base for methods that require both HbO and HbR."""
+
+    def denoise(
+        self,
+        signals: np.ndarray,
+        sampling_rate_hz: float,
+        *,
+        signal_seconds: list[float] | None = None,
+    ) -> np.ndarray:
+        raise ValueError(
+            "This method requires HbO and HbR. Use benchmark_v3 or denoise_run."
+        )
 
 
 class TrainingResult(TypedDict):
@@ -72,6 +92,7 @@ class TrainingResult(TypedDict):
     timings: dict[str, float | list[float]]
     steps: NotRequired[list[int]]
     best_step: NotRequired[int]
+    skipped_runs: NotRequired[dict[str, dict[str, int]]]
 
 
 @dataclass(frozen=True)
@@ -85,6 +106,11 @@ class Version(ABC):
     evaluation: InferenceConfig = field(default_factory=InferenceConfig)
     denoising: DenoisingConfig = field(default_factory=DenoisingConfig)
     checkpoint_source: str | None = None
+
+    @property
+    def requires_hbr(self) -> bool:
+        """Return whether evaluation needs a benchmark with both chromophores."""
+        return False
 
     @property
     def trainable(self) -> bool:
