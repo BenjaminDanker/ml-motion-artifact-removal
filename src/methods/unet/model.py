@@ -19,9 +19,13 @@ def _conv_block(in_channels: int, out_channels: int) -> nn.Sequential:
 class ResidualUNet(nn.Module):
     """Predict and subtract an artifact, keeping the input length."""
 
-    def __init__(self, widths: tuple[int, ...] = (32, 64, 128, 256)) -> None:
+    def __init__(
+        self,
+        widths: tuple[int, ...] = (32, 64, 128, 256),
+        input_channels: int = 1,
+    ) -> None:
         super().__init__()
-        encoder_widths = (1, *widths[:-1])
+        encoder_widths = (input_channels, *widths[:-1])
         decoder_widths = widths[::-1]
         self.encoder = nn.ModuleList(
             _conv_block(in_width, width)
@@ -38,10 +42,13 @@ class ResidualUNet(nn.Module):
         self.head = nn.Conv1d(widths[0], 1, kernel_size=1)
         self.downsampling_factor = 2 ** (len(widths) - 1)
 
-    def forward(self, noisy: torch.Tensor) -> torch.Tensor:
-        length = noisy.shape[-1]
+    def forward(
+        self, inputs: torch.Tensor, *, return_artifact: bool = False
+    ) -> torch.Tensor:
+        channels = inputs.unsqueeze(1) if inputs.ndim == 2 else inputs
+        length = channels.shape[-1]
         padding = (-length) % self.downsampling_factor
-        features = F.pad(noisy.unsqueeze(1), (0, padding), mode="replicate")
+        features = F.pad(channels, (0, padding), mode="replicate")
         skips = []
         for block in self.encoder:
             features = block(features)
@@ -52,4 +59,5 @@ class ResidualUNet(nn.Module):
             self.upsample, self.decoder, reversed(skips)
         ):
             features = block(torch.cat((upsample(features), skip), dim=1))
-        return noisy - self.head(features)[:, 0, :length]
+        artifact = self.head(features)[:, 0, :length]
+        return artifact if return_artifact else channels[:, 0] - artifact

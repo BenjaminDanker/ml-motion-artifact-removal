@@ -21,6 +21,7 @@ from methods.base import Denoiser, TrainingResult, Version
 if TYPE_CHECKING:
     from torch import nn
 
+    from methods.sequence_inputs import SequenceInputMode
     from simulation.artifact_bank import ArtifactBank
     from simulation.training_pairs import TrainingPairs
     from training.background import Background
@@ -32,7 +33,7 @@ ModelSettings = dict[str, int | tuple[int, ...]]
 
 @dataclass(frozen=True)
 class SequenceVersion(Version):
-    training: SequenceTrainingConfig = field(
+    training: SequenceTrainingConfig | None = field(
         default_factory=SequenceTrainingConfig
     )
     denoising: DenoisingConfig = CLASSICAL_DENOISING
@@ -41,6 +42,12 @@ class SequenceVersion(Version):
     background_sampling_rate_hz: float = ds007420.SAMPLING_RATE_HZ
     legacy_background: bool = False
     artifact_bank: ArtifactBankConfig | None = None
+    input_mode: SequenceInputMode = "noisy"
+    windowed_inference: bool = False
+
+    @property
+    def input_channels(self) -> int:
+        return 2 if self.input_mode == "tddr-input" else 1
 
     @property
     def training_data_file(self) -> Path:
@@ -56,7 +63,12 @@ class SequenceVersion(Version):
 
         model_factory, _ = self.model_spec()
         return load_denoiser(
-            self.checkpoint_file, self.name, model_factory, config
+            self.checkpoint_file,
+            self.checkpoint_version,
+            model_factory,
+            config,
+            input_mode=self.input_mode,
+            windowed_inference=self.windowed_inference,
         )
 
     def load_artifact_banks(
@@ -93,6 +105,9 @@ class SequenceVersion(Version):
         self, data: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
         """Fit the sequence model on randomized crops of the background."""
+        if not self.trainable or self.training is None:
+            return super().train(data, split)
+
         from training.background import BackgroundSignals, RaggedBackground
         from training.sequence import train
 
@@ -108,6 +123,7 @@ class SequenceVersion(Version):
             model_factory,
             model_settings,
             self.checkpoint_file,
+            input_mode=self.input_mode,
             dataset_weights=self.background_weights,
             artifact_banks={name: bank for name, (bank, _) in banks.items()},
             artifact_bank_fraction=fraction,

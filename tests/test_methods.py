@@ -19,9 +19,14 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "lstm_v2_bidirectional-60s": True,
         "lstm_v3_two-datasets": True,
         "lstm_v4_real-artifacts": True,
+        "lstm_v5_tddr-first": True,
+        "lstm_v6_tddr-input": True,
         "unet_v1_residual-60s": True,
         "unet_v2_two-datasets": True,
         "unet_v3_real-artifacts": True,
+        "unet_v4_windowed": False,
+        "unet_v5_tddr-first": True,
+        "unet_v6_tddr-input": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
         "wavelet_v1_cedalion": False,
@@ -66,6 +71,23 @@ def test_real_artifact_versions_only_enable_the_bank(old: str, new: str) -> None
     assert version == replace(
         original, name=version.name, artifact_bank=ArtifactBankConfig()
     )
+
+
+@pytest.mark.parametrize(("base", "name", "mode", "windowed"), [
+    ("lstm_v3", "lstm_v5", "tddr-first", False),
+    ("lstm_v3", "lstm_v6", "tddr-input", False),
+    ("unet_v2", "unet_v5", "tddr-first", True),
+    ("unet_v2", "unet_v6", "tddr-input", True),
+])
+def test_hybrid_versions_keep_their_base_training_settings(
+    base: str, name: str, mode: str, windowed: bool,
+) -> None:
+    original, version = REGISTRY.lookup(base), REGISTRY.lookup(name)
+    assert version == replace(
+        original, name=version.name, input_mode=mode, windowed_inference=windowed
+    )
+    assert original.input_channels == 1
+    assert version.input_channels == (2 if mode == "tddr-input" else 1)
 
 
 @pytest.mark.parametrize(

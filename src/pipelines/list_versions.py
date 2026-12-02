@@ -24,10 +24,11 @@ def main(versions: Iterable[Version]) -> None:
         }
         if not isinstance(version, SequenceVersion) or version.legacy_background:
             files["shared HbO cache"] = version.preparation.hbo_cache_file
+        if version.uses_checkpoint:
+            files["model.pt"] = version.checkpoint_file
         if version.trainable:
             files.update(
                 {
-                    "model.pt": version.checkpoint_file,
                     "training.json": results_dir / "training.json",
                     "loss_curve.png": results_dir / "loss_curve.png",
                 }
@@ -43,8 +44,18 @@ def main(versions: Iterable[Version]) -> None:
         denoised_dir = results_dir / "denoised"
         if any(denoised_dir.glob("*_denoised.npz")):
             present.append("denoised/")
+        checkpoint = (
+            f"checkpoint: {version.checkpoint_source} | "
+            if version.checkpoint_source is not None else ""
+        )
+        inference = (
+            "inference: windowed | "
+            if isinstance(version, SequenceVersion) and version.windowed_inference
+            else ""
+        )
         print(
             f"{version.name} | family: {version.family} | "
             f"trainable: {'yes' if version.trainable else 'no'} | "
+            f"{checkpoint}{inference}"
             f"outputs: {', '.join(present) or '(none)'}"
         )

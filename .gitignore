@@ -11,7 +11,8 @@
 *.ckpt
 
 /motion-artifact-removal-paper.pdf
-# Report for Professor Gao and its figures, kept local
+/gpu.env
+/gpu-check.sh
 /REPORT.md
 /docs/
 

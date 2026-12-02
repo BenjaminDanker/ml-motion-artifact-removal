@@ -14,6 +14,11 @@ from torch import nn
 from config import SequenceTrainingConfig
 from methods.base import TrainingResult
 from methods.sequence import ModelSettings
+from methods.sequence_inputs import (
+    SequenceInputMode,
+    input_signals,
+    scale_inputs,
+)
 from simulation.artifact_bank import ArtifactBank
 from simulation.randomized import RandomizedSimulationConfig, simulate_randomized
 from simulation.real_artifact_simulation import simulate_with_artifact_bank
@@ -32,6 +37,7 @@ class SequenceCheckpoint(TypedDict):
     scale: float
     crop_length: int
     sampling_rate_hz: float
+    input_mode: NotRequired[SequenceInputMode]
     train_subjects: NotRequired[list[int]]
     train_subjects_by_dataset: NotRequired[dict[str, list[int]]]
     artifact_bank_subjects: NotRequired[dict[str, list[int]]]
@@ -104,6 +110,7 @@ def train(
     model_settings: ModelSettings,
     checkpoint_file: Path,
     *,
+    input_mode: SequenceInputMode = "noisy",
     dataset_weights: tuple[float, ...] | None = None,
     artifact_banks: dict[str, ArtifactBank] | None = None,
     artifact_bank_fraction: float = 0.5,
@@ -170,10 +177,13 @@ def train(
             )
         else:
             simulation = simulate_randomized(crops, rate, rng, simulation_config)
-        noisy, _ = center_and_scale(simulation.noisy_signals, config.scale)
+        primary, auxiliary = input_signals(
+            simulation.noisy_signals, rate, input_mode
+        )
+        inputs, _ = scale_inputs(primary, auxiliary, config.scale)
         clean, _ = center_and_scale(simulation.clean_signals, config.scale)
         return (
-            torch.from_numpy(noisy).to(device),
+            torch.from_numpy(inputs).to(device),
             torch.from_numpy(clean).to(device),
         )
 
@@ -190,9 +200,9 @@ def train(
     check_start = perf_counter()
     model.train()
     for step in range(1, config.num_steps + 1):
-        noisy, clean = batch("train", train_rng)
+        inputs, clean = batch("train", train_rng)
         optimizer.zero_grad()
-        loss = demeaned_mse(model(noisy), clean)
+        loss = demeaned_mse(model(inputs), clean)
         loss.backward()
         optimizer.step()
         loss_sum += loss.item()
@@ -229,6 +239,7 @@ def train(
         scale=config.scale,
         crop_length=config.crop_length,
         sampling_rate_hz=rate,
+        input_mode=input_mode,
     )
     if isinstance(split, SignalSplit):
         checkpoint["train_subjects"] = sorted(map(int, split.train_subjects))

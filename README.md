@@ -29,9 +29,14 @@ significant change from the previous version.
 | `lstm_v2_bidirectional-60s` | A two-layer bidirectional LSTM with 64 hidden units per direction |
 | `lstm_v3_two-datasets` | The same bidirectional LSTM trained for 24,000 steps on two datasets |
 | `lstm_v4_real-artifacts` | The two-dataset LSTM trained with a mix of synthetic and recorded artifacts |
+| `lstm_v5_tddr-first` | TDDR followed by a bidirectional LSTM that removes the remaining artifact |
+| `lstm_v6_tddr-input` | A bidirectional LSTM that uses noisy and TDDR-corrected inputs |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
 | `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
 | `unet_v3_real-artifacts` | The two-dataset U-Net trained with a mix of synthetic and recorded artifacts |
+| `unet_v4_windowed` | The `unet_v2_two-datasets` checkpoint with windowed inference |
+| `unet_v5_tddr-first` | TDDR followed by a windowed U-Net that removes the remaining artifact |
+| `unet_v6_tddr-input` | A windowed U-Net that uses noisy and TDDR-corrected inputs |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
@@ -88,17 +93,20 @@ uv run pytest
 ```
 
 Use a full version name or an unambiguous prefix such as `lstm_v1`.
-`prepare` saves the training data and subject split. `train` fits learned methods
-and exits successfully for classical methods and the identity baseline.
+`prepare` saves the training data and subject split. `train` fits versions
+that have their own training settings. It also accepts classical methods,
+the identity baseline, and `unet_v4_windowed`.
 `evaluate` and `compare` default to `benchmark_v2`. Pass
 `--benchmark benchmark_v1` to use the original benchmark. Learned versions
 need a checkpoint trained at the benchmark sampling rate from the current
-prepared split. `all` runs preparation, training for learned versions, and
-evaluation. `compare` prints a Markdown table and writes `results/comparison_<benchmark>.md`.
+prepared split. `all` runs preparation and evaluation, with training in
+between for versions that fit their own weights. `compare` prints a Markdown
+table and writes `results/comparison_<benchmark>.md`.
 It discovers reports for the selected benchmark when no versions are given
 and requires matching benchmark inputs. It also reads existing
 `evaluation.json` files for `benchmark_v1`.
-`list` shows each version's family, trainability, and available outputs.
+`list` shows each version's family, trainability, and available outputs. It
+also identifies windowed inference and shared checkpoints where applicable.
 
 Pass `denoise` one or more SNIRF files or folders. It searches folders
 recursively for `*.snirf` and preprocesses each whole recording.
@@ -166,11 +174,45 @@ using a separate seed. The checkpoint keeps the weights from the step with the
 lowest validation loss. The report and plot show the validation loss and the
 mean training loss since the previous check.
 
-At inference, each model processes the entire signal in one pass. It divides by
-the same scale after subtracting the row mean, then restores the scale and mean
-to the result. The U-Net temporarily pads the right edge by repeating the final
-sample to reach a multiple of eight. All sequence versions correct the signal
-from the first sample.
+At inference, the LSTMs and `unet_v1` through `unet_v3` process the entire
+signal in one pass. They divide by the training scale after subtracting the
+row mean, then restore the scale and mean to the result. The U-Net temporarily
+pads the right edge by repeating the final sample to reach a multiple of
+eight. All sequence versions correct the signal from the first sample.
+
+### Windowed U-Net inference
+
+`unet_v4_windowed` and the two TDDR + U-Net versions use windows of the
+checkpoint's training crop length, with a 50% overlap and the last window
+aligned to the end. They centre and scale each window like a training crop.
+Before blending, they shift each artifact estimate to match the mean of the
+blended estimate over the overlap. The first estimate keeps its offset. A
+linear cross-fade blends the overlap, and the model subtracts the assembled
+artifact estimate from the signal. Signals at most one crop long use a
+single pass.
+
+`unet_v4_windowed` loads `results/unet_v2_two-datasets/model.pt`. Run
+`prepare unet_v4_windowed` to save its split with the same settings as
+`unet_v2_two-datasets`. Evaluation checks that split against the shared
+checkpoint. `train` and `all` skip fitting weights for `unet_v4_windowed`.
+
+### TDDR + network versions
+
+The four TDDR + network versions use the same two datasets and 24,000-step
+training schedule as `lstm_v3_two-datasets` and `unet_v2_two-datasets`.
+Batched TDDR runs on each noisy crop during training and on the whole signal
+at inference, before any U-Net windowing. Signals of 12 samples or fewer pass
+through the TDDR step because its filter needs more samples.
+
+- **TDDR first.** The only input is the TDDR-corrected signal. The network
+  estimates the remaining artifact, which is subtracted from that signal.
+- **TDDR input.** The noisy and TDDR-corrected signals are two input channels.
+  Each is centred on its own mean and divided by the same training scale.
+  The network's artifact estimate is subtracted from the noisy signal.
+
+Both modes train against the clean crop with the same offset-invariant loss.
+Sequence checkpoints record the input mode. Checkpoints saved before this
+setting was added load in the noisy-only mode.
 
 ## benchmark_v1
 
@@ -254,8 +296,9 @@ benchmark part.
   `denoised_motion_benchmark_v2.npz` with motion predictions.
 - `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
   `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
-  Fixed-pair preparation also saves `example_simulated_run.png`. Learned versions save
-  `model.pt`, `training.json`, and `loss_curve.png`. Learned checkpoints store
+  Fixed-pair preparation also saves `example_simulated_run.png`. Versions that
+  train their own weights save `model.pt`, `training.json`, and `loss_curve.png`.
+  Learned checkpoints store
   weights, model settings, sampling rate, and training subjects. The original
   LSTM also stores its window size and training-set normalization. Sequence
   checkpoints store the crop length and scale. Every JSON report includes the version,
@@ -275,6 +318,10 @@ Add a named entry to the family's `VERSIONS` tuple in
 version settings intact and increment the development-order number when
 introducing a change. `src/benchmark/settings.py` defines the shared inputs,
 subjects, and scoring settings.
+
+An inference-only variant can set `checkpoint_source` to the version whose
+weights it uses. Give it matching preparation settings so its evaluation
+split agrees with the checkpoint.
 
 For a new family, implement the `Version` and `Denoiser` interfaces in
 `src/methods/base.py`. The loaded denoiser takes rows of HbO in M·mm and a

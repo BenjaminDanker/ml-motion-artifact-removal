@@ -47,7 +47,7 @@ def _denoise(
 
 def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
     split = None
-    if version.trainable:
+    if version.uses_checkpoint:
         _, split = load_prepared_data(version)
         check_prepared_split(version, split, benchmark)
     method = version.load(version.evaluation)
@@ -80,7 +80,7 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
         raise ValueError(
             f"The checkpoint at {version.checkpoint_file} was not trained on the "
             f"training subjects of the current split. "
-            f"Run `uv run main.py train {version.name}` again."
+            f"Run `uv run main.py train {version.checkpoint_version}` again."
         )
     return method
 
@@ -150,7 +150,9 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
         "benchmark_settings": asdict(benchmark),
         "benchmark_inputs": {"simulated": cache_file.stem, "real_motion": motion_id},
         "device": method.device,
-        "checkpoint_path": str(version.checkpoint_file) if version.trainable else None,
+        "checkpoint_path": (
+            str(version.checkpoint_file) if version.uses_checkpoint else None
+        ),
         "dataset": {
             "simulated_cache_file": str(cache_file),
             "simulated_signals": signal_count,

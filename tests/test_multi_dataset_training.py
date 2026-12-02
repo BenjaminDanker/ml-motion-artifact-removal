@@ -1,4 +1,5 @@
 import json
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -6,13 +7,16 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+import torch
 
+import main as cli
 from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
 from datasets import ds006377, ds007420
 from datasets.bids import events_path
 from methods.sequence import SequenceVersion
 from pipelines import (
     evaluate_denoiser,
+    list_versions,
     prepare_background,
     prepare_training_data,
     train_denoiser,
@@ -92,8 +96,6 @@ def sequence_inputs(
 def test_prepare_resamples_ragged_rows_and_shares_cache(
     sequence_inputs: SequenceVersion, version_at: Callable[[str], SequenceVersion],
 ) -> None:
-    import torch
-
     version = sequence_inputs
     paths = version.preparation.paths
     original_split = split_signals(np.arange(1, 6), 0.8, 0.1, 42)
@@ -167,14 +169,146 @@ def test_prepare_rejects_leaked_ds006377_benchmark_subject(
     assert not version.data_split_file.exists()
 
 
+@pytest.mark.parametrize(("name", "dimensions", "wrong_mode"), [
+    ("lstm_v5", {"hidden_size": 4}, "noisy"),
+    ("unet_v6", {"widths": (8, 16)}, "tddr-first"),
+])
+def test_hybrid_prepare_train_evaluate(
+    sequence_inputs: SequenceVersion,
+    version_at: Callable[[str], SequenceVersion],
+    write_run: Callable[..., Path],
+    name: str,
+    dimensions: dict[str, int | tuple[int, ...]],
+    wrong_mode: str,
+) -> None:
+    registered = version_at(name)
+    version = replace(
+        registered, background_sampling_rate_hz=8, training=sequence_inputs.training,
+        evaluation=replace(registered.evaluation, device="cpu"), **dimensions,
+    )
+    paths = version.preparation.paths
+    original_split = split_signals(np.arange(1, 6), 0.8, 0.1, 42)
+    subjects = tuple(map(int, original_split.test_subjects))
+    benchmark = replace(
+        BENCHMARK_V1, paths=paths, subjects=subjects, sampling_rate_hz=8,
+    )
+    motion = write_run(
+        paths.raw_data_dir / f"sub-{subjects[0]}/nirs/task-Motion_nirs.snirf",
+        has_stim=False,
+    )
+    events_path(motion).write_text("onset\n12\n")
+
+    prepare_training_data.main(version, benchmark)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        train_denoiser.main(version, benchmark)
+        evaluate_denoiser.main(version, benchmark)
+    finally:
+        torch.set_num_threads(threads)
+
+    checkpoint = torch.load(version.checkpoint_file, weights_only=True)
+    assert checkpoint["input_mode"] == version.input_mode
+    channels = checkpoint["model_settings"].get("input_channels", 1)
+    assert channels == version.input_channels
+    loaded = version.load(version.evaluation)
+    expected_window = checkpoint["crop_length"] if version.windowed_inference else None
+    assert loaded.window_length == expected_window
+    with np.load(version.denoised_benchmark_file) as output:
+        denoised, noisy = output["denoised_signals"], output["noisy_signals"]
+        assert denoised.shape == noisy.shape
+        assert not np.array_equal(denoised, noisy)
+    report = json.loads(
+        (version.results_dir / "evaluation_benchmark_v1.json").read_text()
+    )
+    assert report["checkpoint_path"] == str(version.checkpoint_file)
+    assert set(report["metrics"]) == {"simulated", "real_motion"}
+    wrong_version = replace(version, input_mode=wrong_mode)
+    with pytest.raises(ValueError, match="has input mode .* Expected"):
+        wrong_version.load(version.evaluation)
+
+
+def test_windowed_version_reuses_checkpoint_and_checks_prepared_split(
+    sequence_inputs: SequenceVersion,
+    version_at: Callable[[str], SequenceVersion],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = replace(version_at("unet_v2"), background_sampling_rate_hz=8)
+    version = replace(
+        version_at("unet_v4"), background_sampling_rate_hz=8,
+        evaluation=replace(original.evaluation, device="cpu"),
+    )
+    assert version == replace(
+        original, name=version.name, training=None, checkpoint_source=original.name,
+        windowed_inference=True, evaluation=version.evaluation,
+    )
+    original_subjects = split_signals(np.arange(1, 6), 0.8, 0.1, 42)
+    benchmark = replace(
+        BENCHMARK_V1, paths=sequence_inputs.preparation.paths, sampling_rate_hz=8,
+        subjects=tuple(map(int, original_subjects.test_subjects)),
+    )
+    prepare_training_data.main(original, benchmark)
+    prepare_training_data.main(version, benchmark)
+    _, original_split = load_prepared_data(original)
+    _, split = load_prepared_data(version)
+    for dataset in original_split:
+        np.testing.assert_array_equal(
+            split[dataset].train_subjects, original_split[dataset].train_subjects
+        )
+    assert version.checkpoint_file == original.checkpoint_file
+    with pytest.raises(FileNotFoundError, match=f"train {original.name}"):
+        version.load(version.evaluation)
+
+    factory, _ = original.model_spec()
+    settings = {"widths": (8, 16)}
+    checkpoint = {
+        "model_state": factory(**settings).state_dict(), "model_settings": settings,
+        "scale": 1e-4, "crop_length": 32, "sampling_rate_hz": 8,
+        "train_subjects_by_dataset": {
+            name: sorted(subset.train_subjects.tolist())
+            for name, subset in original_split.items()
+        },
+    }
+    torch.save(checkpoint, original.checkpoint_file)
+    contents = original.checkpoint_file.read_bytes()
+    train_denoiser.main(version)
+    assert "reuses the unet_v2_two-datasets checkpoint" in capsys.readouterr().out
+    assert original.checkpoint_file.read_bytes() == contents
+    assert not (version.results_dir / "model.pt").exists()
+    with pytest.raises(NotImplementedError, match="has no training step"):
+        version.train(*load_prepared_data(version))
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        prepare_training_data, "main", lambda _version: calls.append("prepare")
+    )
+    monkeypatch.setattr(train_denoiser, "main", lambda _version: calls.append("train"))
+    monkeypatch.setattr(
+        evaluate_denoiser, "main", lambda _version, _benchmark: calls.append("evaluate")
+    )
+    monkeypatch.setattr(sys, "argv", ["main.py", "all", version.name])
+    cli.main()
+    assert calls == ["prepare", "evaluate"]
+
+    list_versions.main([version])
+    status = capsys.readouterr().out
+    assert f"trainable: no | checkpoint: {original.name}" in status
+    assert "inference: windowed" in status and "model.pt" in status
+    method = evaluate_denoiser._load_method(version, benchmark)
+    assert method.window_length == checkpoint["crop_length"]
+    checkpoint["train_subjects_by_dataset"][ds007420.NAME] = []
+    torch.save(checkpoint, original.checkpoint_file)
+    with pytest.raises(ValueError, match="training subjects of the current split"):
+        evaluate_denoiser._load_method(version, benchmark)
+
+
 def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
     sequence_inputs: SequenceVersion,
     version_at: Callable[[str], SequenceVersion],
     write_run: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import torch
-
     from training import sequence
 
     version = replace(

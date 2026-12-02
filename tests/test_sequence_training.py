@@ -62,16 +62,21 @@ def test_offset_free_loss_ignores_each_crops_constant() -> None:
 
 @pytest.mark.usefixtures("single_torch_thread")
 @pytest.mark.parametrize("model_factory", [BidirectionalLSTM, ResidualUNet])
+@pytest.mark.parametrize("input_channels", [1, 2])
 def test_sequence_networks_preserve_arbitrary_lengths(
-    model_factory: Callable[[], nn.Module],
+    model_factory: Callable[..., nn.Module], input_channels: int,
 ) -> None:
-    model = model_factory().eval()
+    model = model_factory(input_channels=input_channels).eval()
     with torch.no_grad():
         for length in (1, 15, 22, 24):
-            noisy = torch.rand(1, length)
-            denoised = model(noisy)
-            assert denoised.shape == noisy.shape
+            shape = (1, length) if input_channels == 1 else (1, input_channels, length)
+            inputs = torch.rand(shape)
+            primary = inputs if input_channels == 1 else inputs[:, 0]
+            denoised = model(inputs)
+            artifact = model(inputs, return_artifact=True)
+            assert denoised.shape == primary.shape
             assert torch.isfinite(denoised).all()
+            torch.testing.assert_close(denoised, primary - artifact, atol=0, rtol=0)
 
 
 def test_inference_restores_row_means_and_uses_full_rows() -> None:

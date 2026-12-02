@@ -72,10 +72,19 @@ class Version(ABC):
     training: TrainingConfig | SequenceTrainingConfig | None = None
     evaluation: InferenceConfig = field(default_factory=InferenceConfig)
     denoising: DenoisingConfig = field(default_factory=DenoisingConfig)
+    checkpoint_source: str | None = None
 
     @property
     def trainable(self) -> bool:
-        return self.training is not None
+        return self.training is not None and self.checkpoint_source is None
+
+    @property
+    def uses_checkpoint(self) -> bool:
+        return self.trainable or self.checkpoint_source is not None
+
+    @property
+    def checkpoint_version(self) -> str:
+        return self.checkpoint_source or self.name
 
     @property
     def processed_dir(self) -> Path:
@@ -87,7 +96,8 @@ class Version(ABC):
 
     @property
     def checkpoint_file(self) -> Path:
-        return self.results_dir / "model.pt"
+        root = self.preparation.paths.results_root
+        return root / self.checkpoint_version / "model.pt"
 
     @property
     def training_pairs_file(self) -> Path:
@@ -112,9 +122,10 @@ class Version(ABC):
     def require_checkpoint(self) -> None:
         """Name the training command if the checkpoint is missing."""
         if not self.checkpoint_file.is_file():
+            command = f"uv run main.py train {self.checkpoint_version}"
             raise FileNotFoundError(
                 f"Checkpoint file is missing at {self.checkpoint_file}. "
-                f"Run `uv run main.py train {self.name}` to create it."
+                f"Run `{command}` to create it."
             )
 
     @abstractmethod

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from config import ArtifactBankConfig, SequenceTrainingConfig
@@ -22,22 +22,43 @@ class UNetVersion(SequenceVersion):
     def model_spec(self) -> tuple[Callable[..., nn.Module], ModelSettings]:
         from methods.unet.model import ResidualUNet
 
-        return ResidualUNet, {"widths": self.widths}
+        settings: ModelSettings = {"widths": self.widths}
+        if self.input_channels != 1:
+            settings["input_channels"] = self.input_channels
+        return ResidualUNet, settings
+
+
+TWO_DATASETS = UNetVersion(
+    name="unet_v2_two-datasets",
+    family="unet",
+    training=SequenceTrainingConfig(num_steps=24000),
+    background_datasets=(ds007420.NAME, ds006377.NAME),
+)
 
 
 VERSIONS = (
     UNetVersion(name="unet_v1_residual-60s", family="unet", legacy_background=True),
-    UNetVersion(
-        name="unet_v2_two-datasets",
-        family="unet",
-        training=SequenceTrainingConfig(num_steps=24000),
-        background_datasets=(ds007420.NAME, ds006377.NAME),
-    ),
+    TWO_DATASETS,
     UNetVersion(
         name="unet_v3_real-artifacts",
         family="unet",
         training=SequenceTrainingConfig(num_steps=24000),
         background_datasets=(ds007420.NAME, ds006377.NAME),
         artifact_bank=ArtifactBankConfig(),
+    ),
+    replace(
+        TWO_DATASETS,
+        name="unet_v4_windowed",
+        training=None,
+        checkpoint_source=TWO_DATASETS.name,
+        windowed_inference=True,
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v5_tddr-first",
+        input_mode="tddr-first", windowed_inference=True,
+    ),
+    replace(
+        TWO_DATASETS, name="unet_v6_tddr-input",
+        input_mode="tddr-input", windowed_inference=True,
     ),
 )

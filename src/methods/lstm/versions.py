@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from config import (
@@ -33,11 +33,14 @@ class LSTMVersion(Version):
         self.require_checkpoint()
         from methods.lstm.model import load_denoiser
 
-        return load_denoiser(self.checkpoint_file, self.name, config)
+        return load_denoiser(self.checkpoint_file, self.checkpoint_version, config)
 
     def train(
         self, pairs: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
+        if not self.trainable:
+            return super().train(pairs, split)
+
         from methods.lstm.train import train
         from simulation.training_pairs import TrainingPairs
         from training.splits import SignalSplit
@@ -55,10 +58,21 @@ class BidirectionalLSTMVersion(SequenceVersion):
     def model_spec(self) -> tuple[Callable[..., nn.Module], ModelSettings]:
         from methods.lstm.bidirectional import BidirectionalLSTM
 
-        return BidirectionalLSTM, {
+        settings: ModelSettings = {
             "hidden_size": self.hidden_size,
             "num_layers": self.num_layers,
         }
+        if self.input_channels != 1:
+            settings["input_channels"] = self.input_channels
+        return BidirectionalLSTM, settings
+
+
+TWO_DATASETS = BidirectionalLSTMVersion(
+    name="lstm_v3_two-datasets",
+    family="lstm",
+    training=SequenceTrainingConfig(num_steps=24000),
+    background_datasets=(ds007420.NAME, ds006377.NAME),
+)
 
 
 VERSIONS = (
@@ -66,12 +80,7 @@ VERSIONS = (
     BidirectionalLSTMVersion(
         name="lstm_v2_bidirectional-60s", family="lstm", legacy_background=True
     ),
-    BidirectionalLSTMVersion(
-        name="lstm_v3_two-datasets",
-        family="lstm",
-        training=SequenceTrainingConfig(num_steps=24000),
-        background_datasets=(ds007420.NAME, ds006377.NAME),
-    ),
+    TWO_DATASETS,
     BidirectionalLSTMVersion(
         name="lstm_v4_real-artifacts",
         family="lstm",
@@ -79,4 +88,6 @@ VERSIONS = (
         background_datasets=(ds007420.NAME, ds006377.NAME),
         artifact_bank=ArtifactBankConfig(),
     ),
+    replace(TWO_DATASETS, name="lstm_v5_tddr-first", input_mode="tddr-first"),
+    replace(TWO_DATASETS, name="lstm_v6_tddr-input", input_mode="tddr-input"),
 )

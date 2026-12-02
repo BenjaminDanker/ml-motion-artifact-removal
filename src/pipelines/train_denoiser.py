@@ -11,7 +11,10 @@ if TYPE_CHECKING:
 
 
 def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
-    """Fit learned versions and leave classical methods untouched."""
+    """Fit versions that train their own weights."""
+    if (source := version.checkpoint_source) is not None:
+        print(f"{version.name}: reuses the {source} checkpoint.")
+        return
     config = version.training
     if config is None:
         print(f"{version.name}: nothing to train.")

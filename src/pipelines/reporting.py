@@ -25,8 +25,15 @@ def _git_output(*args: str) -> str | None:
 def write_report(version: Version, stage: str, report: dict[str, object]) -> None:
     """Save a JSON report with all settings used by the version."""
     settings = asdict(version)
-    if isinstance(version, SequenceVersion) and version.artifact_bank is None:
-        settings.pop("artifact_bank")
+    if version.checkpoint_source is None:
+        settings.pop("checkpoint_source")
+    if isinstance(version, SequenceVersion):
+        for key, default in (
+            ("artifact_bank", None), ("input_mode", "noisy"),
+            ("windowed_inference", False),
+        ):
+            if settings[key] == default:
+                settings.pop(key)
     name = settings.pop("name")
     family = settings.pop("family")
     head = _git_output("rev-parse", "HEAD")
