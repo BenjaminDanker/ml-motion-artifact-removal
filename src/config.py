@@ -7,6 +7,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from datasets import ds007420
+from datasets.bids import file_manifest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DATA_DIR = REPO_ROOT / "data" / "processed"
 RESULTS_DIR = REPO_ROOT / "results"
@@ -15,14 +18,20 @@ Device = Literal["cpu", "cuda", "auto"]
 
 @dataclass(frozen=True)
 class PathsConfig:
-    raw_data_dir: Path = REPO_ROOT / "data" / "raw" / "ds007420"
+    raw_data_dir: Path = REPO_ROOT / "data" / "raw" / ds007420.NAME
     processed_root: Path = PROCESSED_DATA_DIR
     results_root: Path = RESULTS_DIR
+
+    def dataset_root(self, name: str) -> Path:
+        """Locate the original dataset or a sibling under the raw data root."""
+        if name == ds007420.NAME:
+            return self.raw_data_dir
+        return self.raw_data_dir.with_name(name)
 
 
 @dataclass(frozen=True)
 class PreprocessingConfig:
-    run_file_pattern: str = "*task-Rest*_nirs.snirf"
+    run_file_pattern: str = ds007420.REST_PATTERN
     intensity_range: tuple[float, float] = (0, 1e7)
     snr_threshold: float = 5
     source_detector_range_mm: tuple[float, float] = (15, 45)
@@ -79,13 +88,10 @@ class PreparationConfig:
         Adding, removing or replacing a matched recording changes the key.
         """
         raw_data_dir = self.paths.raw_data_dir.resolve()
-        recordings = []
-        pattern = f"sub-*/nirs/{self.preprocessing.run_file_pattern}"
-        for path in sorted(raw_data_dir.glob(pattern)):
-            stat = path.stat()
-            recordings.append(
-                [str(path.relative_to(raw_data_dir)), stat.st_size, stat.st_mtime_ns]
-            )
+        runs = ds007420.rest_runs(
+            raw_data_dir, pattern=self.preprocessing.run_file_pattern
+        )
+        recordings = file_manifest(raw_data_dir, sorted(path for _, _, path in runs))
         settings = json.dumps(
             {
                 "raw_data_dir": str(raw_data_dir),

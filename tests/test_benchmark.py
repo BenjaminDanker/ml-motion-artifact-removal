@@ -84,21 +84,28 @@ def test_compare_rejects_mismatched_benchmarks_or_inputs(
         path.write_text(json.dumps({"benchmark": name, "benchmark_inputs": index}))
 
     with pytest.raises(ValueError, match=match):
-        compare_evaluations.main(results_root=tmp_path)
-    assert not (tmp_path / "comparison.md").exists()
+        compare_evaluations.main(results_root=tmp_path, benchmark="benchmark_v1")
+    assert not list(tmp_path.glob("comparison*.md"))
 
 
-@pytest.mark.parametrize("prefixes, expected", [
-    ([], []),
-    (["tddr_v1", "none_v1"], ["tddr_v1_cedalion", "none_v1_uncorrected"]),
+@pytest.mark.parametrize("args, expected, benchmark", [
+    ([], [], "benchmark_v2"),
+    (
+        ["tddr_v1", "--benchmark", "benchmark_v1", "none_v1"],
+        ["tddr_v1_cedalion", "none_v1_uncorrected"], "benchmark_v1",
+    ),
 ])
 def test_compare_cli_resolves_optional_version_prefixes(
-    monkeypatch: pytest.MonkeyPatch, prefixes: list[str], expected: list[str]
+    monkeypatch: pytest.MonkeyPatch, args: list[str], expected: list[str], benchmark: str
 ) -> None:
     calls = []
-    monkeypatch.setattr(compare_evaluations, "main", calls.append)
-    monkeypatch.setattr(sys, "argv", ["main.py", "compare", *prefixes])
+
+    def compare(names: list[str], *, benchmark: str) -> None:
+        calls.append((names, benchmark))
+
+    monkeypatch.setattr(compare_evaluations, "main", compare)
+    monkeypatch.setattr(sys, "argv", ["main.py", "compare", *args])
 
     cli.main()
 
-    assert calls == [expected]
+    assert calls == [(expected, benchmark)]

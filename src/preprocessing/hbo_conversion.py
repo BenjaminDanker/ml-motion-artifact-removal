@@ -1,6 +1,7 @@
 """Convert fNIRS amplitudes to HbO with Cedalion."""
 
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,7 @@ from cedalion.dataclasses import Recording
 from cedalion.sigproc import frequency, motion_correct, quality
 
 from config import PreprocessingConfig
+from datasets import ds007420
 
 
 class RecordingTooShortError(ValueError):
@@ -45,8 +47,10 @@ def _prune_channels(
     return pruned
 
 
-def _load_amplitudes(path: Path) -> tuple[Recording, xr.DataArray]:
-    recording = io.read_snirf(path)[0]
+def _load_amplitudes(
+    path: Path, reader: Callable[[Path], Recording] | None = None
+) -> tuple[Recording, xr.DataArray]:
+    recording = io.read_snirf(path)[0] if reader is None else reader(path)
     amplitudes = recording["amp"]
     if amplitudes.sizes["wavelength"] != 2:
         raise ValueError(f"Expected two wavelengths in {path}.")
@@ -66,20 +70,27 @@ def _preprocess_hbo(
 
 
 def convert_run_to_hbo(
-    run_path: Path, config: PreprocessingConfig = PreprocessingConfig()
+    run_path: Path, config: PreprocessingConfig = PreprocessingConfig(),
+    *, rest_block_sec: tuple[float, float] | None = None,
+    reader: Callable[[Path], Recording] | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Return time from rest onset in seconds and active HbO in M·mm."""
-    recording, amplitudes = _load_amplitudes(run_path)
+    recording, amplitudes = _load_amplitudes(run_path, reader)
     time = amplitudes.time.to_numpy()
+    time_unit = units.Unit(recording.meta_data["TimeUnit"])
+    if rest_block_sec is None:
+        block = ds007420.rest_block(recording)
+    else:
+        time = ((time - time[0]) * time_unit).m_as("s") if time.size else time
+        time_unit = units.s
+        block = rest_block_sec
     onset = time[0] if time.size else 0
-    if not recording.stim.empty:
-        rest = recording.stim.iloc[0]
-        onset = rest.onset
-        in_rest = (time > onset) & (time < onset + rest.duration)
+    if block is not None:
+        onset, stop = block
+        in_rest = (time > onset) & (time < stop)
         time = time[in_rest]
         amplitudes = amplitudes.isel(time=in_rest)
-    time_unit = recording.meta_data["TimeUnit"]
-    time = ((time - onset) * units.Unit(time_unit)).m_as("s")
+    time = ((time - onset) * time_unit).m_as("s")
     if time.size < 2:
         warnings.warn(
             f"Fewer than two rest samples in {run_path}; skipping run.", stacklevel=2
@@ -94,13 +105,14 @@ def convert_run_to_hbo(
 
 
 def convert_recording_to_hbo(
-    path: Path, config: PreprocessingConfig = PreprocessingConfig()
+    path: Path, config: PreprocessingConfig = PreprocessingConfig(),
+    *, reader: Callable[[Path], Recording] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Return whole-recording time in seconds, HbO in M·mm, and kept labels.
 
     HbO has shape (time, channel). Return None if no channel survives.
     """
-    recording, amplitudes = _load_amplitudes(path)
+    recording, amplitudes = _load_amplitudes(path, reader)
     time = amplitudes.time.to_numpy()
     if time.size < 2:
         raise RecordingTooShortError("Fewer than two samples for HbO preprocessing.")

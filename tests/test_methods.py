@@ -7,14 +7,17 @@ from config import LSTMTrainingConfig, PreprocessingConfig, SequenceTrainingConf
 from methods.registry import REGISTRY, VersionRegistry
 
 
-def test_registry_contains_six_versions_with_the_same_background_preprocessing() -> None:
+def test_registry_contains_versions_with_the_same_background_preprocessing() -> None:
     versions = REGISTRY.versions()
     assert {version.name: version.trainable for version in versions} == {
         "lstm_v1_last-sample": True,
         "lstm_v2_bidirectional-60s": True,
+        "lstm_v3_two-datasets": True,
         "unet_v1_residual-60s": True,
+        "unet_v2_two-datasets": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
+        "wavelet_v1_cedalion": False,
         "none_v1_uncorrected": False,
     }
     assert len({version.preparation for version in versions}) == 1
@@ -29,9 +32,24 @@ def test_registry_contains_six_versions_with_the_same_background_preprocessing()
         version = REGISTRY.lookup(name)
         assert version.training == SequenceTrainingConfig()
         assert version.training_data_file.name == "background.npz"
+        assert version.legacy_background
+        assert version.background_datasets == ("ds007420",)
     spline = REGISTRY.lookup("splinesg_v1")
     assert spline.spline_p == PreprocessingConfig.spline_p
     assert spline.spline_frame_size_sec == PreprocessingConfig.spline_frame_size_sec
+
+
+@pytest.mark.parametrize(("old", "new"), [("lstm_v2", "lstm_v3"), ("unet_v1", "unet_v2")])
+def test_two_dataset_versions_change_only_training_length_and_background(
+    old: str, new: str,
+) -> None:
+    original, version = REGISTRY.lookup(old), REGISTRY.lookup(new)
+    assert version == replace(
+        original, name=version.name, legacy_background=False,
+        training=replace(original.training, num_steps=24000),
+        background_datasets=("ds007420", "ds006377"),
+    )
+    assert version.background_weights is None
 
 
 @pytest.mark.parametrize(
@@ -97,3 +115,22 @@ def test_classical_methods_correct_hbo_rows_independently(name: str) -> None:
         assert abs(after - before) < 0.1 * 300e-6
         assert np.max(np.abs(denoised)) < 1e-3
         assert np.ptp(denoised[0, 50:350]) > 1e-5
+
+
+def test_wavelet_reduces_spike_and_corrects_rows_independently() -> None:
+    rate = 8
+    time = np.arange(800) / rate
+    smooth = 30e-6 * np.sin(2 * np.pi * 0.15 * time)
+    spike = 500e-6 * ((time >= 50) & (time < 50.5))
+    noisy = np.stack((smooth + spike, -2 * (smooth + spike)))
+    version = REGISTRY.lookup("wavelet_v1_cedalion")
+    denoiser = version.load(version.evaluation)
+    denoised = denoiser.denoise(noisy, rate)
+
+    assert denoised.shape == noisy.shape
+    assert np.isfinite(denoised).all()
+    np.testing.assert_array_equal(denoised[:1], denoiser.denoise(noisy[:1], rate))
+    near = np.abs(time - 50) <= 2
+    before = np.max(np.abs(noisy[0, near] - smooth[near]))
+    after = np.max(np.abs(denoised[0, near] - smooth[near]))
+    assert after < 0.5 * before

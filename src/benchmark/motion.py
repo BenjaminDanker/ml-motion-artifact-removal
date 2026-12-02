@@ -1,14 +1,14 @@
 """Load real-motion benchmark runs and construct their scoring windows."""
 
-import csv
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from benchmark.settings import BenchmarkConfig
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
 from config import PreprocessingConfig
-from preprocessing.dataset_loading import find_run_paths
+from datasets import ds005929, ds007420
+from datasets.bids import RunPath, events_path
 from preprocessing.hbo_conversion import convert_recording_to_hbo
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 
@@ -19,6 +19,7 @@ class MotionRun:
     run: int
     recording_path: Path
     events_path: Path
+    dataset: str = ds007420.NAME
 
 
 @dataclass(frozen=True)
@@ -36,41 +37,50 @@ class MotionRecording:
 
 def find_motion_runs(config: BenchmarkConfig) -> list[MotionRun]:
     """Find the motion runs and their matching BIDS events files."""
+    original = ds007420.motion_runs(
+        config.paths.raw_data_dir, config.subjects, config.motion_pattern
+    )
+    config.require_subjects(
+        (subject for subject, _, _ in original), "motion recordings"
+    )
+    runs = _motion_sources(original, ds007420.NAME)
+    if isinstance(config, BenchmarkV2Config):
+        root = config.paths.dataset_root(ds005929.NAME)
+        added = ds005929.motion_runs(root)
+        if not added:
+            raise FileNotFoundError(f"No motion recordings in {root}.")
+        missing = sorted(
+            set(config.test_subjects(ds005929.NAME, root))
+            - {subject for subject, _, _ in added}
+        )
+        if missing:
+            raise ValueError(f"Missing {ds005929.NAME} motion recordings for {missing}.")
+        runs.extend(_motion_sources(added, ds005929.NAME))
+    return runs
+
+
+def _motion_sources(paths: list[RunPath], dataset: str) -> list[MotionRun]:
     runs = []
-    for subject, run, path in find_run_paths(
-        config.paths.raw_data_dir, config.motion_pattern, config.subjects
-    ):
-        events_path = path.with_name(path.stem.removesuffix("_nirs") + "_events.tsv")
-        if not events_path.is_file():
-            raise FileNotFoundError(f"Missing motion events file {events_path}.")
-        runs.append(MotionRun(subject, run, path, events_path))
-    config.require_subjects((run.subject for run in runs), "motion recordings")
+    for subject, run, path in paths:
+        sidecar = events_path(path)
+        if not sidecar.is_file():
+            raise FileNotFoundError(f"Missing motion events file {sidecar}.")
+        runs.append(MotionRun(subject, run, path, sidecar, dataset))
     return runs
 
 
 def movement_masks(
-    time: np.ndarray, onsets: np.ndarray, window: tuple[float, float], margin: float
+    time: np.ndarray, onsets: np.ndarray,
+    window: tuple[float, float | np.ndarray], margin: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mark movement windows and samples farther than the margin from them."""
     movement = np.zeros(time.size, dtype=bool)
     quiet = np.ones_like(movement)
-    for onset in onsets:
-        start, stop = onset + window[0], onset + window[1]
+    starts, stops = onsets + window[0], onsets + window[1]
+    for start, stop in zip(starts, stops, strict=True):
         movement |= (time >= start) & (time <= stop)
         quiet &= (time < start - margin) | (time > stop + margin)
     return movement, quiet
-
-
-def _read_onsets(path: Path) -> np.ndarray:
-    with path.open(encoding="utf-8-sig", newline="") as file:
-        rows = csv.DictReader(file, delimiter="\t")
-        try:
-            onsets = np.array([float(row["onset"]) for row in rows])
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"Expected numeric event onsets in {path}.") from error
-    if not onsets.size or not np.isfinite(onsets).all():
-        raise ValueError(f"Expected at least one finite event onset in {path}.")
-    return onsets
 
 
 def load_motion_recording(
@@ -78,11 +88,14 @@ def load_motion_recording(
 ) -> MotionRecording:
     """Preprocess the full recording for the reference and the method input."""
     path = run.recording_path
-    reference = convert_recording_to_hbo(path, config.motion_reference_preprocessing)
+    reader = ds005929.read_recording if run.dataset == ds005929.NAME else None
+    reference = convert_recording_to_hbo(
+        path, config.motion_reference_preprocessing, reader=reader
+    )
     if preprocessing == config.motion_reference_preprocessing:
         preprocessed = reference
     else:
-        preprocessed = convert_recording_to_hbo(path, preprocessing)
+        preprocessed = convert_recording_to_hbo(path, preprocessing, reader=reader)
     if reference is None or preprocessed is None:
         raise ValueError(f"No channels survived benchmark preprocessing in {path}.")
 
@@ -94,10 +107,17 @@ def load_motion_recording(
         )
 
     time = uniform_time_grid(reference_time[-1], config.sampling_rate_hz)
-    onsets = _read_onsets(run.events_path)
-    movement, quiet = movement_masks(
-        time, onsets, config.motion_window_sec, config.quiet_margin_sec
-    )
+    if run.dataset == ds005929.NAME:
+        onsets, durations = ds005929.movement_events(run.events_path)
+        movement, quiet = movement_masks(
+            time, onsets, (ds005929.MOVEMENT_LEAD_SEC, durations),
+            config.quiet_margin_sec,
+        )
+    else:
+        onsets = ds007420.motion_onsets(run.events_path)
+        movement, quiet = movement_masks(
+            time, onsets, config.motion_window_sec, config.quiet_margin_sec
+        )
     return MotionRecording(
         time,
         labels,

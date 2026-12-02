@@ -9,6 +9,7 @@ from methods.none.versions import VERSIONS as NONE_VERSIONS
 from methods.splinesg.versions import VERSIONS as SPLINESG_VERSIONS
 from methods.tddr.versions import VERSIONS as TDDR_VERSIONS
 from methods.unet.versions import VERSIONS as UNET_VERSIONS
+from methods.wavelet.versions import VERSIONS as WAVELET_VERSIONS
 
 VERSION_NAME = re.compile(r"^[a-z0-9]+_v[0-9]+_[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -58,6 +59,7 @@ REGISTRY = VersionRegistry(
         *UNET_VERSIONS,
         *TDDR_VERSIONS,
         *SPLINESG_VERSIONS,
+        *WAVELET_VERSIONS,
         *NONE_VERSIONS,
     )
 )

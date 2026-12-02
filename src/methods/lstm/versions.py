@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from config import InferenceConfig, LSTMTrainingConfig
+from config import InferenceConfig, LSTMTrainingConfig, SequenceTrainingConfig
+from datasets import ds006377, ds007420
 from methods.base import Denoiser, TrainingResult, Version
 from methods.sequence import ModelSettings, SequenceVersion
 
@@ -15,8 +16,8 @@ if TYPE_CHECKING:
     from torch import nn
 
     from simulation.training_pairs import TrainingPairs
-    from training.background import BackgroundSignals
-    from training.splits import SignalSplit
+    from training.background import Background
+    from training.splits import PreparedSplit
 
 
 @dataclass(frozen=True)
@@ -30,12 +31,13 @@ class LSTMVersion(Version):
         return load_denoiser(self.checkpoint_file, self.name, config)
 
     def train(
-        self, pairs: TrainingPairs | BackgroundSignals, split: SignalSplit
+        self, pairs: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
         from methods.lstm.train import train
         from simulation.training_pairs import TrainingPairs
+        from training.splits import SignalSplit
 
-        if not isinstance(pairs, TrainingPairs):
+        if not isinstance(pairs, TrainingPairs) or not isinstance(split, SignalSplit):
             raise TypeError(f"{self.name} needs prepared training pairs.")
         return train(pairs, split, self.training, self.checkpoint_file)
 
@@ -56,5 +58,13 @@ class BidirectionalLSTMVersion(SequenceVersion):
 
 VERSIONS = (
     LSTMVersion(name="lstm_v1_last-sample", family="lstm"),
-    BidirectionalLSTMVersion(name="lstm_v2_bidirectional-60s", family="lstm"),
+    BidirectionalLSTMVersion(
+        name="lstm_v2_bidirectional-60s", family="lstm", legacy_background=True
+    ),
+    BidirectionalLSTMVersion(
+        name="lstm_v3_two-datasets",
+        family="lstm",
+        training=SequenceTrainingConfig(num_steps=24000),
+        background_datasets=(ds007420.NAME, ds006377.NAME),
+    ),
 )

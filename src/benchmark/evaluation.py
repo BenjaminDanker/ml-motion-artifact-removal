@@ -1,13 +1,15 @@
 """Score simulated signals and real-motion channels by subject and overall."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
 from benchmark.motion import MotionRecording, MotionRun
 from benchmark.motion_metrics import motion_indicators, summarize_motion
-from benchmark.settings import BenchmarkConfig
-from benchmark.simulated import SimulatedBenchmark
+from benchmark.pooled_simulation import SimulationScores, pool_scores
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.simulated import SimulatedBenchmark, SimulatedGroups
 from evaluation.metrics import dilate_events, score_simulated
 
 
@@ -16,6 +18,26 @@ class MotionResult:
     run: MotionRun
     recording: MotionRecording
     denoised: np.ndarray
+
+
+def _grouped_metrics(
+    datasets: np.ndarray, subjects: np.ndarray,
+    score: Callable[[np.ndarray], dict[str, dict[str, float | None]]],
+) -> dict[str, object]:
+    per_dataset = {}
+    per_subject = {}
+    for name in np.unique(datasets):
+        keep = datasets == name
+        per_dataset[name] = score(keep)
+        per_subject[name] = {
+            int(subject): score(keep & (subjects == subject))
+            for subject in np.unique(subjects[keep])
+        }
+    return {
+        **score(np.ones(datasets.size, dtype=bool)),
+        "per_dataset": per_dataset,
+        "per_subject": per_subject,
+    }
 
 
 def simulated_metrics(
@@ -75,9 +97,42 @@ def real_motion_metrics(
             for label, indicators in all_indicators.items()
         }
 
+    if isinstance(config, BenchmarkV2Config):
+        datasets = np.array([result.run.dataset for result in results])
+        return _grouped_metrics(datasets, subjects, score)
+
     return {
         **score(np.ones(len(results), dtype=bool)),
         "per_subject": {
             subject: score(subjects == subject) for subject in config.subjects
         },
     }
+
+
+def simulated_group_metrics(
+    groups: SimulatedGroups, denoised: list[np.ndarray], config: BenchmarkV2Config
+) -> dict[str, object]:
+    """Score each simulated signal on its own grid before pooling."""
+    start = config.skip_leading_samples
+    scores: dict[str, list[SimulationScores]] = {"uncorrected": [], "output": []}
+    subjects = []
+    datasets = []
+    for (name, data), output in zip(groups, denoised, strict=True):
+        subjects.append(data.subject_numbers[0])
+        datasets.append(name)
+        near = dilate_events(data.artifact_event_mask, config.artifact_dilation_samples)
+        for label, estimate in (
+            ("uncorrected", data.noisy_signals), ("output", output)
+        ):
+            scores[label].append(SimulationScores.calculate(
+                estimate[:, start:], data.clean_signals[:, start:],
+                near[:, start:], data.hrf_regressors[:, start:], data.hrf_amplitudes,
+            ))
+
+    def score(keep: np.ndarray) -> dict[str, dict[str, float | None]]:
+        return {
+            label: pool_scores([values[index] for index in np.flatnonzero(keep)])
+            for label, values in scores.items()
+        }
+
+    return _grouped_metrics(np.array(datasets), np.array(subjects), score)

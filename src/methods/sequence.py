@@ -14,14 +14,15 @@ from config import (
     InferenceConfig,
     SequenceTrainingConfig,
 )
+from datasets import ds007420
 from methods.base import Denoiser, TrainingResult, Version
 
 if TYPE_CHECKING:
     from torch import nn
 
     from simulation.training_pairs import TrainingPairs
-    from training.background import BackgroundSignals
-    from training.splits import SignalSplit
+    from training.background import Background
+    from training.splits import PreparedSplit
 
 
 ModelSettings = dict[str, int | tuple[int, ...]]
@@ -33,6 +34,10 @@ class SequenceVersion(Version):
         default_factory=SequenceTrainingConfig
     )
     denoising: DenoisingConfig = CLASSICAL_DENOISING
+    background_datasets: tuple[str, ...] = (ds007420.NAME,)
+    background_weights: tuple[float, ...] | None = None
+    background_sampling_rate_hz: float = ds007420.SAMPLING_RATE_HZ
+    legacy_background: bool = False
 
     @property
     def training_data_file(self) -> Path:
@@ -52,13 +57,13 @@ class SequenceVersion(Version):
         )
 
     def train(
-        self, data: TrainingPairs | BackgroundSignals, split: SignalSplit
+        self, data: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
         """Fit the sequence model on randomized crops of the background."""
-        from training.background import BackgroundSignals
+        from training.background import BackgroundSignals, RaggedBackground
         from training.sequence import train
 
-        if not isinstance(data, BackgroundSignals):
+        if not isinstance(data, (BackgroundSignals, RaggedBackground)):
             raise TypeError(f"{self.name} needs prepared background signals.")
         model_factory, model_settings = self.model_spec()
         return train(
@@ -68,4 +73,5 @@ class SequenceVersion(Version):
             model_factory,
             model_settings,
             self.checkpoint_file,
+            dataset_weights=self.background_weights,
         )

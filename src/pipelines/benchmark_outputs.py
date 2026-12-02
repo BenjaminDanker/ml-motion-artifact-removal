@@ -4,8 +4,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from benchmark.evaluation import MotionResult
-from benchmark.settings import BenchmarkConfig
-from benchmark.simulated import SimulatedBenchmark
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.simulated import SimulatedGroups, simulation_group_arrays
 from methods.base import Version
 from visualization.plots import plot_denoising_example, plot_motion_example
 
@@ -13,19 +13,31 @@ from visualization.plots import plot_denoising_example, plot_motion_example
 def save_outputs(
     version: Version,
     config: BenchmarkConfig,
-    simulated: SimulatedBenchmark,
-    denoised: np.ndarray,
+    groups: SimulatedGroups,
+    denoised: list[np.ndarray],
     motion: list[MotionResult],
 ) -> None:
-    """Save aligned plot inputs and the two benchmark figures."""
+    """Save predictions and the two benchmark figures."""
     version.processed_dir.mkdir(parents=True, exist_ok=True)
     version.results_dir.mkdir(parents=True, exist_ok=True)
+    simulated_file = version.denoised_benchmark_file
+    motion_file = version.denoised_motion_file
+    multi_dataset = isinstance(config, BenchmarkV2Config)
+    motion_metadata = {}
+    if multi_dataset:
+        simulated_file = version.processed_dir / f"denoised_{config.name}.npz"
+        motion_file = version.processed_dir / f"denoised_motion_{config.name}.npz"
+        motion_metadata["datasets"] = [result.run.dataset for result in motion]
+        arrays = simulation_group_arrays(groups)
+        arrays.update({
+            f"run_{index}_denoised_signals": output
+            for index, output in enumerate(denoised)
+        })
+    else:
+        arrays = {**vars(groups[0][1]), "denoised_signals": denoised[0]}
     np.savez_compressed(
-        version.denoised_benchmark_file,
-        benchmark=config.name,
-        sampling_rate_hz=config.sampling_rate_hz,
-        denoised_signals=denoised,
-        **vars(simulated),
+        simulated_file, benchmark=config.name,
+        sampling_rate_hz=config.sampling_rate_hz, **arrays,
     )
 
     motion_arrays = {}
@@ -34,25 +46,36 @@ def save_outputs(
             motion_arrays[f"run_{index}_{key}"] = values
         motion_arrays[f"run_{index}_denoised"] = result.denoised
     np.savez_compressed(
-        version.denoised_motion_file,
+        motion_file,
         benchmark=config.name,
         sampling_rate_hz=config.sampling_rate_hz,
         subject_numbers=[result.run.subject for result in motion],
         run_numbers=[result.run.run for result in motion],
         recording_paths=[str(result.run.recording_path) for result in motion],
+        **motion_metadata,
         **motion_arrays,
     )
 
+    group = next(
+        (
+            index for index, (_, data) in enumerate(groups)
+            if data.artifact_event_mask.any()
+        ),
+        0,
+    )
+    _, simulated = groups[group]
     row = int(np.argmax(simulated.artifact_event_mask.any(axis=1)))
     example = plot_denoising_example(
         simulated.time,
         simulated.noisy_signals[row],
-        denoised[row],
+        denoised[group][row],
         simulated.clean_signals[row],
         simulated.artifact_event_mask[row],
         version.family.upper(),
     )
-    example.savefig(version.results_dir / "example_denoising.png", dpi=150)
+    example.savefig(
+        version.results_dir / f"example_denoising_{config.name}.png", dpi=150
+    )
 
     result = max(
         motion, key=lambda item: np.abs(np.diff(item.recording.reference)).max()
@@ -61,15 +84,20 @@ def save_outputs(
     channel = int(np.argmax(np.abs(np.diff(recording.reference)).max(axis=1)))
     subject, run = result.run.subject, result.run.run
     label = recording.channel_labels[channel]
+    location = f"Subject {subject}, run {run}, channel {label}"
+    if multi_dataset:
+        location = f"{result.run.dataset} · {location}"
     real_example = plot_motion_example(
         recording.time,
         recording.reference[channel],
         result.denoised[channel],
         recording.movement,
-        f"Subject {subject}, run {run}, channel {label}",
+        location,
         version.family.upper(),
     )
-    real_example.savefig(version.results_dir / "example_real_motion.png", dpi=150)
+    real_example.savefig(
+        version.results_dir / f"example_real_motion_{config.name}.png", dpi=150
+    )
     if version.evaluation.show_plots:
         plt.show()
     else:

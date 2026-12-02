@@ -2,8 +2,13 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+
+from config import SubjectSplitConfig
+from datasets import ds006377
+from datasets.bids import subject_numbers as bids_subject_numbers
 
 
 @dataclass(frozen=True)
@@ -39,10 +44,13 @@ class SignalSplit:
 
 
 def split_signals(
-    subject_numbers: np.ndarray, train_fraction: float, val_fraction: float, seed: int
+    subject_numbers: np.ndarray, train_fraction: float, val_fraction: float,
+    seed: int, *, subjects: np.ndarray | None = None,
 ) -> SignalSplit:
     """Shuffle subjects into three nonempty subsets and keep each subject intact."""
-    subjects = np.unique(subject_numbers)
+    subjects = np.unique(subject_numbers if subjects is None else subjects)
+    if not np.isin(subject_numbers, subjects).all():
+        raise ValueError("Every signal subject must be included in the split.")
     n_subjects = subjects.size
     if n_subjects < 3:
         raise ValueError("Subject-level splitting requires at least three subjects.")
@@ -68,30 +76,52 @@ def split_signals(
     )
 
 
-def save_split(split: SignalSplit, path: Path) -> None:
-    """Save signal row indices, subject numbers and the subject of every row."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(
-        path,
-        signal_subjects=split.signal_subjects,
-        train=split.train,
-        validation=split.validation,
-        test=split.test,
-        train_subjects=split.train_subjects,
-        validation_subjects=split.validation_subjects,
-        test_subjects=split.test_subjects,
+def split_ds006377(
+    root: Path, row_subjects: np.ndarray | None = None
+) -> SignalSplit:
+    """Assign all discovered subjects before resting-run quality checks."""
+    subjects = np.array(bids_subject_numbers(root), dtype=int)
+    if subjects.size < 3:
+        raise ValueError(f"{ds006377.NAME} requires at least three subjects in {root}.")
+    config = SubjectSplitConfig(random_seed=ds006377.SPLIT_SEED)
+    return split_signals(
+        subjects if row_subjects is None else row_subjects,
+        config.train_fraction, config.val_fraction, config.random_seed,
+        subjects=subjects,
     )
 
 
-def load_split(path: Path) -> SignalSplit:
+DatasetSplits = dict[str, SignalSplit]
+PreparedSplit = SignalSplit | DatasetSplits
+
+
+def save_split(split: PreparedSplit, path: Path) -> None:
+    """Save signal row indices, subject numbers and the subject of every row."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(split, SignalSplit):
+        arrays = vars(split)
+    else:
+        arrays = {
+            f"{name}_{key}": values
+            for name, subset in split.items()
+            for key, values in vars(subset).items()
+        }
+        arrays["datasets"] = list(split)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        temporary_path = Path(directory) / path.name
+        np.savez(temporary_path, **arrays)
+        temporary_path.replace(path)
+
+
+def load_split(path: Path) -> PreparedSplit:
     """Load signal rows and subject numbers for each subset."""
     with np.load(path) as arrays:
-        return SignalSplit(
-            signal_subjects=arrays["signal_subjects"],
-            train=arrays["train"],
-            validation=arrays["validation"],
-            test=arrays["test"],
-            train_subjects=arrays["train_subjects"],
-            validation_subjects=arrays["validation_subjects"],
-            test_subjects=arrays["test_subjects"],
-        )
+        if "datasets" in arrays:
+            return {
+                name: SignalSplit(**{
+                    key: arrays[f"{name}_{key}"]
+                    for key in SignalSplit.__dataclass_fields__
+                })
+                for name in arrays["datasets"].tolist()
+            }
+        return SignalSplit(**arrays)

@@ -19,8 +19,8 @@ if TYPE_CHECKING:
     import numpy as np
 
     from simulation.training_pairs import TrainingPairs
-    from training.background import BackgroundSignals
-    from training.splits import SignalSplit
+    from training.background import Background
+    from training.splits import PreparedSplit
 
 
 class Denoiser(ABC):
@@ -31,6 +31,7 @@ class Denoiser(ABC):
     # Leading samples returned unchanged, and the subjects a learned method saw.
     passthrough_samples: int = 0
     train_subjects: tuple[int, ...] | None = None
+    train_subjects_by_dataset: dict[str, tuple[int, ...]] | None = None
 
     def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
         """Return whether the method can correct signals at this rate."""
@@ -121,7 +122,7 @@ class Version(ABC):
         """Load the version for evaluation or denoising."""
 
     def train(
-        self, data: TrainingPairs | BackgroundSignals, split: SignalSplit
+        self, data: TrainingPairs | Background, split: PreparedSplit
     ) -> TrainingResult:
         """Fit a learned version, save its checkpoint, and return report fields."""
         raise NotImplementedError(f"{self.name} has no training step.")

@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 
 from methods.base import Version
+from methods.sequence import SequenceVersion
 
 
 def main(versions: Iterable[Version]) -> None:
@@ -11,7 +12,6 @@ def main(versions: Iterable[Version]) -> None:
         results_dir = version.results_dir
         training_data = version.training_data_file
         files = {
-            "shared HbO cache": version.preparation.hbo_cache_file,
             training_data.name: training_data,
             "data_split.npz": version.data_split_file,
             "preparation.json": results_dir / "preparation.json",
@@ -22,6 +22,8 @@ def main(versions: Iterable[Version]) -> None:
             "example_denoising.png": results_dir / "example_denoising.png",
             "example_real_motion.png": results_dir / "example_real_motion.png",
         }
+        if not isinstance(version, SequenceVersion) or version.legacy_background:
+            files["shared HbO cache"] = version.preparation.hbo_cache_file
         if version.trainable:
             files.update(
                 {
@@ -31,6 +33,13 @@ def main(versions: Iterable[Version]) -> None:
                 }
             )
         present = [label for label, path in files.items() if path.is_file()]
+        for pattern in ("evaluation_benchmark_*.json", "example_*_benchmark_*.png"):
+            present.extend(path.name for path in sorted(results_dir.glob(pattern)))
+        present.extend(
+            path.name for path in sorted(version.processed_dir.glob(
+                "denoised_*benchmark_*.npz"
+            ))
+        )
         denoised_dir = results_dir / "denoised"
         if any(denoised_dir.glob("*_denoised.npz")):
             present.append("denoised/")

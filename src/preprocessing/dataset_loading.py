@@ -8,6 +8,8 @@ from time import perf_counter
 import numpy as np
 
 from config import PreprocessingConfig
+from datasets import ds006377, ds007420
+from datasets.bids import RunPath, events_path
 from preprocessing.hbo_conversion import convert_run_to_hbo
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 
@@ -20,6 +22,28 @@ class RestingRun:
     run_number: int
     time: np.ndarray
     hbo: np.ndarray
+
+
+def rest_run_paths(
+    dataset: str, root: Path, config: PreprocessingConfig,
+    subjects: Sequence[int] | None = None,
+) -> list[RunPath]:
+    """Discover runs with the dataset's resting-task rule."""
+    if dataset == ds007420.NAME:
+        return ds007420.rest_runs(root, subjects, config.run_file_pattern)
+    if dataset == ds006377.NAME:
+        return ds006377.rest_runs(root, subjects)
+    raise ValueError(f"Unknown resting dataset {dataset!r}.")
+
+
+def rest_input_paths(dataset: str, runs: Sequence[RunPath]) -> list[Path]:
+    """Include event sidecars when they determine the rest block."""
+    paths = [path for _, _, path in runs]
+    if dataset == ds006377.NAME:
+        paths.extend(
+            sidecar for _, _, path in runs if (sidecar := events_path(path)).is_file()
+        )
+    return paths
 
 
 def align_runs(
@@ -75,35 +99,31 @@ def align_runs(
     return aligned
 
 
-def find_run_paths(
-    raw_data_dir: Path, pattern: str, subjects_to_keep: Sequence[int] | None = None
-) -> list[tuple[int, int, Path]]:
-    """Find recordings in numeric subject order and number runs per subject."""
-    subjects = sorted(
-        (int(folder.name[4:]), folder)
-        for folder in raw_data_dir.glob("sub-*")
-        if folder.is_dir() and folder.name[4:].isdecimal()
-    )
-    return [
-        (subject, run, path)
-        for subject, folder in subjects
-        if subjects_to_keep is None or subject in subjects_to_keep
-        for run, path in enumerate(sorted((folder / "nirs").glob(pattern)), start=1)
-    ]
-
-
 def load_resting_state_runs(
     raw_data_dir: Path,
     config: PreprocessingConfig = PreprocessingConfig(),
     *,
     subjects: Sequence[int] | None = None,
     conversion_seconds: dict[tuple[int, int], float] | None = None,
+    dataset: str = ds007420.NAME,
+    preserve_lengths: bool = False,
 ) -> list[RestingRun]:
-    """Convert runs in numeric subject order and align their time grids."""
+    """Convert runs and resample on a shared or per-run time grid."""
+    paths = rest_run_paths(dataset, raw_data_dir, config, subjects)
+    if dataset == ds006377.NAME:
+        blocks = ds006377.rest_blocks(paths)
+        paths = [(subject, run, path) for subject, run, path in paths if path in blocks]
+        reader = ds006377.read_recording
+    else:
+        blocks = {}
+        reader = None
+
     runs = []
-    for subject, run, path in find_run_paths(raw_data_dir, config.run_file_pattern, subjects):
+    for subject, run, path in paths:
         start = perf_counter()
-        converted = convert_run_to_hbo(path, config)
+        converted = convert_run_to_hbo(
+            path, config, rest_block_sec=blocks.get(path), reader=reader
+        )
         if conversion_seconds is not None:
             conversion_seconds[subject, run] = perf_counter() - start
         if converted is not None:
@@ -111,8 +131,13 @@ def load_resting_state_runs(
             runs.append(RestingRun(subject, run, time, hbo))
 
     if not runs:
-        raise ValueError(
-            f"No usable resting-state runs in {raw_data_dir} "
-            f"matching sub-<N>/nirs/{config.run_file_pattern}."
-        )
-    return align_runs(runs, config.target_sampling_rate_hz, config.bandpass_hz[1])
+        if dataset == ds007420.NAME:
+            raise ValueError(
+                f"No usable resting-state runs in {raw_data_dir} "
+                f"matching sub-<N>/nirs/{config.run_file_pattern}."
+            )
+        raise ValueError(f"No usable resting-state runs in {raw_data_dir}.")
+    rate, low_pass = config.target_sampling_rate_hz, config.bandpass_hz[1]
+    if preserve_lengths:
+        return [align_runs([run], rate, low_pass)[0] for run in runs]
+    return align_runs(runs, rate, low_pass)

@@ -8,11 +8,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 
 def main() -> None:
+    from benchmark.settings import BENCHMARKS, BENCHMARK_V2
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "stage",
         choices=["prepare", "train", "evaluate", "compare", "denoise", "all", "list"],
-        help="evaluate scores benchmark_v1 and compare summarizes evaluation reports",
+        help="evaluate scores a shared benchmark and compare summarizes its reports",
+    )
+    parser.add_argument(
+        "--benchmark",
+        choices=BENCHMARKS,
+        help=f"benchmark for evaluate, compare, or all (default {BENCHMARK_V2.name})",
     )
     parser.add_argument(
         "version",
@@ -36,6 +43,8 @@ def main() -> None:
     stage = args.stage
     if stage != "denoise" and args.output_dir is not None:
         parser.error("--output-dir is only supported by denoise")
+    if args.benchmark is not None and stage not in ("evaluate", "compare", "all"):
+        parser.error("--benchmark is only supported by evaluate, compare, and all")
     if stage == "list" and args.version is not None:
         parser.error("list does not accept a VERSION or paths")
     if stage not in ("denoise", "compare") and args.extra:
@@ -49,6 +58,7 @@ def main() -> None:
 
     from methods.registry import REGISTRY
 
+    benchmark = BENCHMARKS[args.benchmark] if args.benchmark else BENCHMARK_V2
     if stage == "list":
         from pipelines import list_versions
 
@@ -59,7 +69,9 @@ def main() -> None:
 
         try:
             names = [args.version, *args.extra] if args.version else []
-            compare_evaluations.main([REGISTRY.lookup(name).name for name in names])
+            compare_evaluations.main(
+                [REGISTRY.lookup(name).name for name in names], benchmark=benchmark.name
+            )
         except (ValueError, FileNotFoundError) as error:
             parser.error(str(error))
         return
@@ -80,7 +92,7 @@ def main() -> None:
     if stage in ("evaluate", "all"):
         from pipelines import evaluate_denoiser
 
-        evaluate_denoiser.main(version)
+        evaluate_denoiser.main(version, benchmark)
     if stage == "denoise":
         from pipelines import denoise_recordings
 

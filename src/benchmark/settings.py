@@ -6,6 +6,8 @@ from math import isfinite
 from pathlib import Path
 
 from config import CLASSICAL_DENOISING, PathsConfig, PreprocessingConfig
+from datasets import ds005929, ds006377, ds007420
+from datasets.bids import subject_numbers
 from simulation.randomized import RandomizedSimulationConfig
 
 
@@ -13,8 +15,8 @@ from simulation.randomized import RandomizedSimulationConfig
 class BenchmarkConfig:
     name: str = "benchmark_v1"
     paths: PathsConfig = field(default_factory=PathsConfig)
-    subjects: tuple[int, ...] = (171, 182)
-    sampling_rate_hz: float = 1 / 0.114688  # Native ds007420 sample interval.
+    subjects: tuple[int, ...] = ds007420.TEST_SUBJECTS
+    sampling_rate_hz: float = ds007420.SAMPLING_RATE_HZ
     skip_leading_samples: int = 19
     artifact_dilation_samples: int = 19
     random_seed: int = 123
@@ -24,8 +26,8 @@ class BenchmarkConfig:
     simulation: RandomizedSimulationConfig = field(
         default_factory=RandomizedSimulationConfig
     )
-    motion_pattern: str = "*task-Motion_nirs.snirf"
-    motion_window_sec: tuple[float, float] = (-1, 6)
+    motion_pattern: str = ds007420.MOTION_PATTERN
+    motion_window_sec: tuple[float, float] = ds007420.MOTION_WINDOW_SEC
     quiet_margin_sec: float = 3
     motion_reference_preprocessing: PreprocessingConfig = (
         CLASSICAL_DENOISING.preprocessing
@@ -46,21 +48,45 @@ class BenchmarkConfig:
                 f"{self.name} is missing {description} for subjects {missing}."
             )
 
-    def check_split(self, raw_data_dir: Path, subjects: Iterable[int]) -> None:
+    def check_split(
+        self, raw_data_dir: Path, subjects: Iterable[int],
+        dataset: str = ds007420.NAME,
+    ) -> None:
         """Prevent benchmark subjects from appearing in training or validation."""
-        dataset = self.paths.raw_data_dir
+        root = self.paths.dataset_root(dataset)
         same_openneuro_id = (
-            dataset.name.startswith("ds")
-            and dataset.name[2:].isdecimal()
-            and raw_data_dir.name == dataset.name
+            root.name.startswith("ds")
+            and root.name[2:].isdecimal()
+            and raw_data_dir.name == root.name
         )
-        if raw_data_dir.resolve() != dataset.resolve() and not same_openneuro_id:
+        if raw_data_dir.resolve() != root.resolve() and not same_openneuro_id:
             return
-        if overlap := sorted(set(self.subjects).intersection(subjects)):
+        test_subjects = self.test_subjects(dataset, raw_data_dir)
+        if overlap := sorted(set(test_subjects).intersection(subjects)):
             raise ValueError(
                 f"{self.name} test subjects {overlap} are in the training or "
                 f"validation split for {raw_data_dir}. Keep them in the test split."
             )
 
+    def test_subjects(self, dataset: str, root: Path) -> tuple[int, ...]:
+        """Return the held-out subjects for a benchmark dataset."""
+        return self.subjects if dataset == ds007420.NAME else ()
+
+
+@dataclass(frozen=True)
+class BenchmarkV2Config(BenchmarkConfig):
+    name: str = "benchmark_v2"
+
+    def test_subjects(self, dataset: str, root: Path) -> tuple[int, ...]:
+        if dataset == ds006377.NAME:
+            from training.splits import split_ds006377
+
+            return tuple(map(int, split_ds006377(root).test_subjects))
+        if dataset == ds005929.NAME:
+            return subject_numbers(root)
+        return super().test_subjects(dataset, root)
+
 
 BENCHMARK_V1 = BenchmarkConfig()
+BENCHMARK_V2 = BenchmarkV2Config()
+BENCHMARKS = {config.name: config for config in (BENCHMARK_V1, BENCHMARK_V2)}

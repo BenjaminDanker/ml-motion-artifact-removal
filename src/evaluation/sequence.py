@@ -97,4 +97,9 @@ def load_denoiser(
     model.load_state_dict(checkpoint["model_state"])
     subjects = checkpoint.get("train_subjects")
     train_subjects = None if subjects is None else tuple(subjects)
-    return LoadedSequenceDenoiser(model, scale, rate, device, train_subjects)
+    loaded = LoadedSequenceDenoiser(model, scale, rate, device, train_subjects)
+    if (datasets := checkpoint.get("train_subjects_by_dataset")) is not None:
+        loaded.train_subjects_by_dataset = {
+            name: tuple(subjects) for name, subjects in datasets.items()
+        }
+    return loaded

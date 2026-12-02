@@ -33,12 +33,13 @@ def _rmse(squared_errors: np.ndarray) -> float | None:
     return float(np.sqrt(squared_errors.mean())) if squared_errors.size else None
 
 
-def _hrf_amplitude_error(
+def hrf_amplitude_errors(
     estimate: np.ndarray,
     clean: np.ndarray,
     regressors: np.ndarray,
     amplitudes: np.ndarray,
-) -> tuple[float | None, float | None]:
+) -> tuple[list[float], list[float]]:
+    """Return fitted amplitude errors and true amplitudes for valid regressors."""
     time = np.linspace(-1, 1, clean.shape[1])
     drift = np.column_stack((np.ones_like(time), time, time**2))
     errors = []
@@ -55,9 +56,15 @@ def _hrf_amplitude_error(
         if rank == design.shape[1]:
             errors.append(betas[0, 0] - betas[0, 1])
             true_amplitudes.append(amplitude)
-    rmse = _rmse(np.square(errors))
-    fraction = float(rmse / np.mean(true_amplitudes)) if rmse is not None else None
-    return rmse, fraction
+    return errors, true_amplitudes
+
+
+def squared_offset_free_errors(
+    estimate: np.ndarray, clean: np.ndarray
+) -> np.ndarray:
+    """Center each signal's residuals before squaring."""
+    error = estimate.astype(np.float64) - clean
+    return np.square(error - error.mean(axis=1, keepdims=True))
 
 
 def score_simulated(
@@ -68,12 +75,15 @@ def score_simulated(
     hrf_amplitudes: np.ndarray,
 ) -> dict[str, float | None]:
     """Pool squared errors after centering each row on the scored samples."""
-    error = estimate.astype(np.float64) - clean
-    squared = np.square(error - error.mean(axis=1, keepdims=True))
+    squared = squared_offset_free_errors(estimate, clean)
     correlations = pearson_by_signal(estimate, clean)
     defined = correlations[np.isfinite(correlations)]
-    hrf_rmse, hrf_fraction = _hrf_amplitude_error(
+    errors, true_amplitudes = hrf_amplitude_errors(
         estimate, clean, hrf_regressors, hrf_amplitudes
+    )
+    hrf_rmse = _rmse(np.square(errors))
+    hrf_fraction = (
+        float(hrf_rmse / np.mean(true_amplitudes)) if hrf_rmse is not None else None
     )
     return {
         "offset_free_rmse_m_mm": _rmse(squared),

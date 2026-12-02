@@ -116,8 +116,8 @@ def test_prepare_train_evaluate_and_denoise(
         train_denoiser.main(version, benchmark)
         assert version.data_split_file.read_bytes() == saved_split
         assert not version.denoised_benchmark_file.exists()
-        assert not (version.results_dir / "evaluation.json").exists()
-        assert not (version.results_dir / "example_denoising.png").exists()
+        assert not (version.results_dir / "evaluation_benchmark_v1.json").exists()
+        assert not (version.results_dir / "example_denoising_benchmark_v1.png").exists()
         evaluate_denoiser.main(version, benchmark)
         denoise_recordings.main(version, [short, real_dir])
     finally:
@@ -169,7 +169,7 @@ def test_prepare_train_evaluate_and_denoise(
     assert "inference_seconds" not in timings
     assert (version.results_dir / "loss_curve.png").is_file()
 
-    evaluation = json.loads((version.results_dir / "evaluation.json").read_text())
+    evaluation = json.loads((version.results_dir / "evaluation_benchmark_v1.json").read_text())
     assert evaluation["device"] == "cpu"
     assert evaluation["benchmark"] == "benchmark_v1"
     assert evaluation["benchmark_settings"]["sampling_rate_hz"] == 8
@@ -188,8 +188,8 @@ def test_prepare_train_evaluate_and_denoise(
     signal_seconds = evaluation["timings"]["inference_seconds_per_signal"]
     assert len(signal_seconds) == 4
     assert evaluation["timings"]["inference_seconds"] >= sum(signal_seconds) > 0
-    assert (version.results_dir / "example_denoising.png").is_file()
-    assert (version.results_dir / "example_real_motion.png").is_file()
+    assert (version.results_dir / "example_denoising_benchmark_v1.png").is_file()
+    assert (version.results_dir / "example_real_motion_benchmark_v1.png").is_file()
 
     for report in (preparation, training, evaluation):
         assert report["version"] == version.name
@@ -246,7 +246,7 @@ def test_prepare_train_evaluate_and_denoise(
         np.testing.assert_array_equal(output["noisy_signals"], noisy)
         assert output["denoised_signals"].shape == denoised.shape
         assert np.isfinite(output["denoised_signals"]).all()
-    tddr_evaluation = json.loads((tddr.results_dir / "evaluation.json").read_text())
+    tddr_evaluation = json.loads((tddr.results_dir / "evaluation_benchmark_v1.json").read_text())
     assert tddr_evaluation["settings"]["training"] is None
     assert tddr_evaluation["checkpoint_path"] is None
     assert tddr_evaluation["dataset"] == evaluation["dataset"]
@@ -259,8 +259,12 @@ def test_prepare_train_evaluate_and_denoise(
     assert not tddr.checkpoint_file.exists()
 
     capsys.readouterr()
-    compare_evaluations.main(results_root=benchmark.paths.results_root)
-    table = (benchmark.paths.results_root / "comparison.md").read_text()
+    compare_evaluations.main(
+        results_root=benchmark.paths.results_root, benchmark=benchmark.name
+    )
+    table = (
+        benchmark.paths.results_root / f"comparison_{benchmark.name}.md"
+    ).read_text()
     assert capsys.readouterr().out == table
     assert table.index("Uncorrected input") < table.index(version.name) < table.index(tddr.name)
     assert "Error vs clean, offset-free (M·mm, lower is better)" in table
@@ -271,7 +275,7 @@ def test_prepare_train_evaluate_and_denoise(
     lstm_status, tddr_status, none_status = capsys.readouterr().out.splitlines()
     assert "trainable: yes" in lstm_status and "model.pt" in lstm_status
     assert "denoised/" in lstm_status
-    assert "trainable: no" in tddr_status and "evaluation.json" in tddr_status
+    assert "trainable: no" in tddr_status and "evaluation_benchmark_v1.json" in tddr_status
     assert "model.pt" not in tddr_status
     assert none_status.endswith("outputs: shared HbO cache")
 
@@ -359,7 +363,7 @@ def test_evaluate_requires_checkpoint_training_subjects_to_match_the_split(
     ):
         evaluate_denoiser.main(version, replace(BENCHMARK_V1, sampling_rate_hz=8))
     assert not version.denoised_benchmark_file.exists()
-    assert not (version.results_dir / "evaluation.json").exists()
+    assert not (version.results_dir / "evaluation_benchmark_v1.json").exists()
 
 
 def test_evaluate_rejects_passthrough_longer_than_skip_leading_samples(
@@ -383,7 +387,7 @@ def test_evaluate_rejects_checkpoint_sampling_rate_mismatch(
     split = load_split(prepared_lstm.data_split_file)
     save_checkpoint(prepared_lstm, rate=8, window=4, train_subjects=split.train_subjects.tolist())
 
-    with pytest.raises(ValueError, match="checkpoint expects 8 Hz, but benchmark_v1 uses"):
+    with pytest.raises(ValueError, match="checkpoint expects 8 Hz, but benchmark_v2 uses"):
         evaluate_denoiser.main(prepared_lstm)
 
 

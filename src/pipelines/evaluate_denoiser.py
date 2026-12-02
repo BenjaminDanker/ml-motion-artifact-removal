@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from math import isclose
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -9,16 +10,19 @@ import numpy as np
 from benchmark.evaluation import (
     MotionResult,
     real_motion_metrics,
+    simulated_group_metrics,
     simulated_metrics,
 )
-from benchmark.inputs import input_id
+from benchmark.inputs import grouped_input_id, input_id
 from benchmark.motion import find_motion_runs, load_motion_recording
-from benchmark.settings import BENCHMARK_V1, BenchmarkConfig
-from benchmark.simulated import load_simulated_benchmark
+from benchmark.settings import BENCHMARK_V2, BenchmarkConfig, BenchmarkV2Config
+from benchmark.simulated import SimulatedBenchmark, load_simulated_benchmark
+from datasets import ds007420
 from methods.base import Denoiser, Version
 from pipelines.benchmark_outputs import save_outputs
-from pipelines.prepared_data import load_prepared_data
+from pipelines.prepared_data import check_prepared_split, load_prepared_data
 from pipelines.reporting import write_report
+from training.splits import SignalSplit
 
 
 def _denoise(
@@ -45,10 +49,7 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
     split = None
     if version.trainable:
         _, split = load_prepared_data(version)
-        benchmark.check_split(
-            version.preparation.paths.raw_data_dir,
-            (*split.train_subjects, *split.validation_subjects),
-        )
+        check_prepared_split(version, split, benchmark)
     method = version.load(version.evaluation)
     rate = benchmark.sampling_rate_hz
     checkpoint_rate = method.sampling_rate_hz
@@ -67,9 +68,15 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
             f"through unchanged, but {benchmark.name} skips only "
             f"{benchmark.skip_leading_samples} (skip_leading_samples)."
         )
-    if split is not None and method.train_subjects != tuple(
-        sorted(map(int, split.train_subjects))
-    ):
+    matches = True
+    if isinstance(split, SignalSplit):
+        matches = method.train_subjects == tuple(sorted(map(int, split.train_subjects)))
+    elif split is not None:
+        matches = method.train_subjects_by_dataset == {
+            name: tuple(sorted(map(int, subset.train_subjects)))
+            for name, subset in split.items()
+        }
+    if not matches:
         raise ValueError(
             f"The checkpoint at {version.checkpoint_file} was not trained on the "
             f"training subjects of the current split. "
@@ -78,25 +85,36 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
     return method
 
 
-def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
+def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V2) -> None:
     """Denoise the benchmark, then write metrics and plot inputs."""
     start = perf_counter()
     method = _load_method(version, benchmark)
     simulated, cache_file = load_simulated_benchmark(benchmark)
-    sources = find_motion_runs(benchmark)
-    motion_id = input_id(
-        benchmark,
-        (path for run in sources for path in (run.recording_path, run.events_path)),
+    groups = (
+        [(ds007420.NAME, simulated)]
+        if isinstance(simulated, SimulatedBenchmark) else simulated
     )
+    sources = find_motion_runs(benchmark)
+    motion_paths: dict[str, list[Path]] = {}
+    for run in sources:
+        motion_paths.setdefault(run.dataset, []).extend(
+            (run.recording_path, run.events_path)
+        )
+    if isinstance(benchmark, BenchmarkV2Config):
+        motion_id = grouped_input_id(benchmark, motion_paths)
+    else:
+        motion_id = input_id(benchmark, motion_paths[ds007420.NAME])
 
     simulated_signal_seconds: list[float] = []
-    denoised, simulated_seconds = _denoise(
-        method,
-        simulated.noisy_signals,
-        benchmark,
-        "The simulated benchmark",
-        simulated_signal_seconds,
-    )
+    denoised = []
+    simulated_seconds = 0.0
+    for dataset, data in groups:
+        output, elapsed = _denoise(
+            method, data.noisy_signals, benchmark,
+            f"The {dataset} simulated benchmark", simulated_signal_seconds,
+        )
+        denoised.append(output)
+        simulated_seconds += elapsed
     real_results: list[MotionResult] = []
     motion_signal_seconds: list[float] = []
     motion_seconds = 0.0
@@ -114,13 +132,19 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
         motion_seconds += elapsed
         real_results.append(MotionResult(run, recording, output))
 
+    if isinstance(benchmark, BenchmarkV2Config):
+        simulated_scores = simulated_group_metrics(groups, denoised, benchmark)
+    else:
+        simulated_scores = simulated_metrics(groups[0][1], denoised[0], benchmark)
     metrics = {
-        "simulated": simulated_metrics(simulated, denoised, benchmark),
+        "simulated": simulated_scores,
         "real_motion": real_motion_metrics(real_results, benchmark),
     }
-    save_outputs(version, benchmark, simulated, denoised, real_results)
+    save_outputs(version, benchmark, groups, denoised, real_results)
     inference_seconds = simulated_seconds + motion_seconds
     signal_seconds = simulated_signal_seconds + motion_signal_seconds
+    signal_count = sum(output.shape[0] for output in denoised)
+    lengths = sorted({output.shape[1] for output in denoised})
     report = {
         "benchmark": benchmark.name,
         "benchmark_settings": asdict(benchmark),
@@ -129,8 +153,10 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
         "checkpoint_path": str(version.checkpoint_file) if version.trainable else None,
         "dataset": {
             "simulated_cache_file": str(cache_file),
-            "simulated_signals": denoised.shape[0],
-            "simulated_samples_per_signal": denoised.shape[1],
+            "simulated_signals": signal_count,
+            "simulated_samples_per_signal": (
+                lengths[0] if len(lengths) == 1 else lengths
+            ),
             "motion_runs": [
                 {
                     **vars(result.run),
@@ -149,10 +175,10 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
             "pipeline_seconds": perf_counter() - start,
         },
     }
-    write_report(version, "evaluation", report)
+    write_report(version, f"evaluation_{benchmark.name}", report)
     print(
         f"Evaluated {version.name} on {benchmark.name}: "
-        f"{denoised.shape[0]} simulated signals and "
+        f"{signal_count} simulated signals and "
         f"{len(real_results)} real-motion runs. "
         f"Inference took {inference_seconds:.2f} s on {method.device}."
     )

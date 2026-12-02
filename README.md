@@ -27,42 +27,59 @@ significant change from the previous version.
 | --- | --- |
 | `lstm_v1_last-sample` | The original learned LSTM, predicting the last sample of each window |
 | `lstm_v2_bidirectional-60s` | A two-layer bidirectional LSTM with 64 hidden units per direction |
+| `lstm_v3_two-datasets` | The same bidirectional LSTM trained for 24,000 steps on two datasets |
 | `unet_v1_residual-60s` | A residual 1D U-Net with channel widths 32, 64, 128, and 256 |
+| `unet_v2_two-datasets` | The same residual U-Net trained for 24,000 steps on two datasets |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
+| `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
 | `none_v1_uncorrected` | Identity baseline |
 
-All versions use the same resting HbO preprocessing and subject split.
+All versions use the same resting HbO preprocessing. The published
+single-dataset versions keep the original ds007420 subject split.
 `lstm_v1_last-sample` trains on fixed pairs from the original simulation.
 
 ## Data and commands
 
-Place OpenNeuro ds007420 recordings under
-`data/raw/ds007420/sub-<N>/nirs/`, where `<N>` is the numeric subject ID.
-The pattern `*task-Rest*_nirs.snirf` matches both `Rest` and `Resting` runs.
-Evaluation also needs the `*task-Motion_nirs.snirf` recordings for subjects
-171 and 182 and their matching `*_events.tsv` files in the same directories.
-The event `onset` column gives seconds from the recording's first sample.
+Place the OpenNeuro datasets under `data/raw/`. A dataset directory can be a
+symlink. Keep the BIDS subject directories and event sidecars together.
+
+| Dataset directory | Inputs | Used for |
+| --- | --- | --- |
+| `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and, for subjects 171 and 182, `*task-Motion_nirs.snirf` with matching events TSVs | Original training background and both benchmarks |
+| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and `benchmark_v2` simulation |
+| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in `benchmark_v2` |
+
+ds007420 uses the first embedded stimulus as the rest block when present and
+the full run otherwise. ds006377 uses the interval between its first two
+chronological event onsets and reports how many runs it skips for missing markers.
+The ds005929 reader removes empty landmarks in a temporary copy and corrects
+the optode positions from centimetres to millimetres. Both new dataset readers
+interpret the sample times as seconds where the export labels the time unit
+`unknown`.
+
 Each run needs two wavelengths and 3D optode positions. Default background
 preprocessing expects a sampling rate above 4 Hz and enough samples for a
 10-second SplineSG window. Channel pruning checks intensity, signal-to-noise
 ratio, and the 15–45 mm source-detector separation range.
 
-For unmarked runs, preparation uses the full recording. When a stimulus is
-present, the first stimulus row defines the rest block. Preparation applies
-SplineSG to optical density and low-passes at 0.5 Hz by default. It aligns the
-converted HbO runs on a zero-based grid at the lowest input sampling rate,
-spanning the shortest run. Set `PreprocessingConfig.target_sampling_rate_hz`
-to override the rate. Preparation requires at least three subjects and keeps
-all runs and channels from each subject in one subset. It rejects splits that
-put ds007420 benchmark subjects 171 or 182 in training or validation.
+Preparation applies SplineSG to optical density and low-passes at 0.5 Hz by
+default. The original preparation aligns all runs at the lowest input sampling
+rate over the shortest run. Set `PreprocessingConfig.target_sampling_rate_hz`
+to override that rate. The new sequence versions use
+`background_sampling_rate_hz`, which defaults to the benchmark rate of about
+8.719 Hz, and retain each run's duration. Preparation requires at least three
+subjects per training dataset. ds007420 uses its original split and
+ds006377 uses a separate 80/10/10 subject split with seed 43. All recordings and
+channels from a subject stay together, and preparation rejects benchmark
+subjects in training or validation.
 
 ```sh
 uv run main.py prepare VERSION
 uv run main.py train VERSION
-uv run main.py evaluate VERSION
-uv run main.py compare [VERSION ...]
-uv run main.py all VERSION
+uv run main.py evaluate VERSION [--benchmark NAME]
+uv run main.py compare [VERSION ...] [--benchmark NAME]
+uv run main.py all VERSION [--benchmark NAME]
 uv run main.py denoise VERSION PATH [PATH ...] [--output-dir DIR]
 uv run main.py list
 uv run pytest
@@ -71,12 +88,14 @@ uv run pytest
 Use a full version name or an unambiguous prefix such as `lstm_v1`.
 `prepare` saves the training data and subject split. `train` fits learned methods
 and exits successfully for classical methods and the identity baseline.
-`evaluate` scores the version on the shared `benchmark_v1`. Learned versions
+`evaluate` and `compare` default to `benchmark_v2`. Pass
+`--benchmark benchmark_v1` to use the original benchmark. Learned versions
 need a checkpoint trained at the benchmark sampling rate from the current
 prepared split. `all` runs preparation, training for learned versions, and
-evaluation. `compare` prints a Markdown table and writes `results/comparison.md`.
-It uses every `results/*/evaluation.json` by default and requires matching
-benchmark names and inputs.
+evaluation. `compare` prints a Markdown table and writes `results/comparison_<benchmark>.md`.
+It discovers reports for the selected benchmark when no versions are given
+and requires matching benchmark inputs. It also reads existing
+`evaluation.json` files for `benchmark_v1`.
 `list` shows each version's family, trainability, and available outputs.
 
 Pass `denoise` one or more SNIRF files or folders. It searches folders
@@ -84,7 +103,7 @@ recursively for `*.snirf` and preprocesses each whole recording.
 `lstm_v1_last-sample` uses SplineSG in preprocessing and passes through its
 first `window_size - 1` samples. The other methods use only the low-pass filter
 in preprocessing before their HbO correction. Learned versions run at their
-checkpoint's sampling rate. TDDR, SplineSG, and the identity baseline use the
+checkpoint's sampling rate. TDDR, SplineSG, wavelet, and the identity baseline use the
 recording's sampling rate by default. The stage skips recordings with no surviving
 channels or too few samples for preprocessing or correction. If the original LSTM
 checkpoint lacks a sampling rate, retrain with `uv run main.py train lstm_v1`.
@@ -100,27 +119,32 @@ display them when the stage's `show_plots` setting is `True`.
 
 ## Sequence training
 
-The bidirectional LSTM and U-Net share the same training settings. Preparation
-saves SplineSG-preprocessed resting HbO and the subject split. Each training step
-draws 64 random crops of 512 samples (about 59 seconds at 8.719 Hz) from training
-subjects. The seeded simulator adds randomized HRFs and motion artifacts, with
-a 50% chance of low-passing the artifacts on each crop.
+The bidirectional LSTM and U-Net share their training recipe. Each training step
+draws 64 random crops of 512 samples (about 59 seconds at 8.719 Hz). The original
+sequence versions sample the aligned ds007420 rows. The two-dataset versions pick
+ds007420 or ds006377 with equal probability, then choose a subject, one of their
+rows that can fit the crop, and a crop start, each uniformly. Set
+`background_weights` in the same order as `background_datasets` to change
+the dataset probabilities. The seeded simulator adds
+randomized HRFs and motion artifacts, with a 50% chance of low-passing the
+artifacts on each crop.
 
 Each input and target is centred on its own crop mean and scaled by dividing
 by `1e-4` M·mm. The network predicts the artifact, which is subtracted from
 the input. The loss is mean squared error after removing each crop's mean error.
-Both versions use AdamW for 8,000 steps with a learning rate of `1e-3` and weight
-decay of `1e-4`. Every 200 steps and at the end of training they evaluate the same
-eight batches of 64 crops, drawn once from validation subjects using a separate
-seed. The checkpoint keeps the weights from the step with the lowest validation
-loss. The report and plot show the validation loss and the mean training loss
-since the previous check.
+The original sequence versions use AdamW for 8,000 steps and the new versions
+use 24,000 steps. All use a learning rate of `1e-3` and weight decay of `1e-4`.
+Every 200 steps and at the end of training they evaluate the same eight batches
+of 64 crops, drawn once with the same sampling scheme over validation subjects
+using a separate seed. The checkpoint keeps the weights from the step with the
+lowest validation loss. The report and plot show the validation loss and the
+mean training loss since the previous check.
 
 At inference, each model processes the entire signal in one pass. It divides by
 the same scale after subtracting the row mean, then restores the scale and mean
 to the result. The U-Net temporarily pads the right edge by repeating the final
-sample to reach a multiple of eight. Both versions correct the signal from the
-first sample.
+sample to reach a multiple of eight. All sequence versions correct the signal
+from the first sample.
 
 ## benchmark_v1
 
@@ -153,28 +177,51 @@ pooled results, and per-subject results.
   Pearson r against the reference, where 1 is best. Both indicators are medians
   over channels.
 
+## benchmark_v2
+
+The default benchmark keeps the original metric definitions and sampling rate.
+Its simulated part uses held-out ds007420 subjects 171 and 182 plus the
+ds006377 test subjects, with all surviving channels at their individual run
+lengths. A fixed seed drives the randomized simulation. Metrics operate on each
+signal's time grid. RMSE pools scored samples and Pearson r averages over
+signals. HRF amplitude error pools fitted coefficients across signals with
+valid HRF regressors.
+
+The real-motion part includes the original ds007420 motion runs and all seven
+ds005929 subjects. The ds005929 movement windows start one second before each
+onset and end at onset plus the event's duration. Quiet periods use the same
+three-second margin as `benchmark_v1`.
+
+Reports include pooled metrics and results by dataset and subject. The
+comparison shows pooled results and separate tables for each dataset in each
+benchmark part.
+
 ## Outputs
 
 - `data/processed/hbo/<dataset-dir-name>-<preprocessing-id>.npz` contains
   aligned HbO runs. The ID is a stable hash of the background preprocessing
   settings, including the target rate. Versions with the same settings
-  share this cache.
+  share this cache. The two-dataset versions share separate
+  `<dataset>-ragged-<preprocessing-id>.npz` caches with each run's own time grid.
 - `data/processed/<version>/training_pairs.npz` contains the clean and noisy
   matrices, boolean artifact event masks, and subject, run, and channel
   numbers for each row. Sequence versions save `background.npz` with the
-  preprocessed resting HbO rows, their time grid, and their subject numbers.
-  `data_split.npz` records the training, validation, and test subject numbers
-  and zero-based row indices for either format.
-- `data/processed/benchmark_v1/` caches the simulated benchmark by settings
+  preprocessed resting HbO rows and their subject numbers. The new sequence
+  versions store concatenated rows with sample offsets, dataset names, and
+  the common rate. `data_split.npz` records the training, validation, and test
+  subjects and row indices, grouped by dataset for the new versions.
+- `data/processed/<benchmark>/` caches the simulated benchmark by settings
   and raw resting files. Under `data/processed/<version>/`,
   `denoised_benchmark.npz` contains the simulated inputs, targets, events, HRF
   design, and predictions. `denoised_benchmark_motion.npz` stores subject and
   run numbers and the real-motion plot inputs and predictions under `run_0_*`,
   `run_1_*`, and so on. In both archives, HbO rows are signals or channels and
-  columns are time samples.
-- `results/<version>/` contains `preparation.json`, `evaluation.json`,
-  `example_denoising.png`, and `example_real_motion.png`. Fixed-pair
-  preparation also saves `example_simulated_run.png`. Learned versions save
+  columns are time samples. The second benchmark writes
+  `denoised_benchmark_v2.npz` with simulated rows grouped by run and
+  `denoised_motion_benchmark_v2.npz` with motion predictions.
+- `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
+  `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
+  Fixed-pair preparation also saves `example_simulated_run.png`. Learned versions save
   `model.pt`, `training.json`, and `loss_curve.png`. Learned checkpoints store
   weights, model settings, sampling rate, and training subjects. The original
   LSTM also stores its window size and training-set normalization. Sequence
@@ -210,6 +257,7 @@ main.py                Command-line entry point
 src/
     config.py          Paths and settings dataclasses
     benchmark/         Shared inputs, simulation cache, and scoring
+    datasets/          BIDS discovery, rest and event rules, and SNIRF quirks
     methods/           Registry, family versions, and correction implementations
     pipelines/         Stages shared by all methods
     preprocessing/     SNIRF conversion, time alignment, and HbO cache

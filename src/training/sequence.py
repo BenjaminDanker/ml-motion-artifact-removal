@@ -5,7 +5,7 @@ from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import numpy as np
 import torch
@@ -18,10 +18,11 @@ from simulation.randomized import (
     RandomizedSimulationConfig,
     simulate_randomized,
 )
-from training.background import BackgroundSignals
+from training.background import Background, RaggedBackground
+from training.crops import BalancedCropSampler
 from training.device import select_device
 from training.normalization import center_and_scale
-from training.splits import SignalSplit
+from training.splits import PreparedSplit, SignalSplit
 
 
 class SequenceCheckpoint(TypedDict):
@@ -32,7 +33,8 @@ class SequenceCheckpoint(TypedDict):
     scale: float
     crop_length: int
     sampling_rate_hz: float
-    train_subjects: list[int]
+    train_subjects: NotRequired[list[int]]
+    train_subjects_by_dataset: NotRequired[dict[str, list[int]]]
 
 
 def sample_crops(
@@ -58,13 +60,17 @@ def demeaned_mse(
     return (error - error.mean(dim=-1, keepdim=True)).square().mean()
 
 
-def _check_split(background: BackgroundSignals, split: SignalSplit) -> None:
+def _check_split(split: SignalSplit, *, allow_missing_rows: bool = False) -> None:
     """Require each subset to contain exactly the rows of its own subjects."""
     assigned = np.concatenate(
         (split.train_subjects, split.validation_subjects, split.test_subjects)
     )
-    subjects = np.unique(background.subject_numbers)
-    if not np.array_equal(np.sort(assigned), subjects):
+    subjects = np.unique(split.signal_subjects)
+    expected_subjects = np.unique(assigned) if allow_missing_rows else subjects
+    if (
+        not np.array_equal(np.sort(assigned), expected_subjects)
+        or not np.isin(subjects, assigned).all()
+    ):
         raise ValueError("The split must assign every subject to one subset.")
     for rows, subset_subjects in (
         (split.train, split.train_subjects),
@@ -72,9 +78,12 @@ def _check_split(background: BackgroundSignals, split: SignalSplit) -> None:
         (split.test, split.test_subjects),
     ):
         expected = np.flatnonzero(
-            np.isin(background.subject_numbers, subset_subjects)
+            np.isin(split.signal_subjects, subset_subjects)
         )
-        if not rows.size or not np.array_equal(np.sort(rows), expected):
+        if (
+            not (rows.size or allow_missing_rows)
+            or not np.array_equal(np.sort(rows), expected)
+        ):
             raise ValueError("Split rows must match their assigned subjects.")
 
 
@@ -88,16 +97,16 @@ def _validation_loss(
 
 
 def train(
-    background: BackgroundSignals,
-    split: SignalSplit,
+    background: Background,
+    split: PreparedSplit,
     config: SequenceTrainingConfig,
     model_factory: Callable[..., nn.Module],
     model_settings: ModelSettings,
     checkpoint_file: Path,
+    *,
+    dataset_weights: tuple[float, ...] | None = None,
 ) -> TrainingResult:
     """Fit a sequence model and keep the best validation weights."""
-    if not 1 <= config.crop_length <= background.signals.shape[1]:
-        raise ValueError("Each crop must fit within a background row.")
     if min(
         config.num_steps,
         config.batch_size,
@@ -107,9 +116,28 @@ def train(
         raise ValueError("Step, batch and validation counts must be positive.")
     if not isfinite(config.scale) or config.scale <= 0:
         raise ValueError("Sequence scaling requires a finite, positive scale.")
-    _check_split(background, split)
-
-    rate = float(1 / (background.time[1] - background.time[0]))
+    if isinstance(background, RaggedBackground) and isinstance(split, dict):
+        for subset in split.values():
+            _check_split(subset, allow_missing_rows=True)
+        samplers = {
+            name: BalancedCropSampler(
+                background, split, name, config.crop_length, dataset_weights
+            )
+            for name in ("train", "validation")
+        }
+        rate = background.sampling_rate_hz
+    elif (
+        isinstance(split, SignalSplit) and not isinstance(background, RaggedBackground)
+    ):
+        if not 1 <= config.crop_length <= background.signals.shape[1]:
+            raise ValueError("Each crop must fit within a background row.")
+        if not np.array_equal(background.subject_numbers, split.signal_subjects):
+            raise ValueError("Split rows must match their assigned subjects.")
+        _check_split(split)
+        samplers = {}
+        rate = float(1 / (background.time[1] - background.time[0]))
+    else:
+        raise ValueError("Background and split formats differ.")
     simulation_config = RandomizedSimulationConfig(
         artifact_lowpass_probability=config.artifact_lowpass_probability
     )
@@ -124,11 +152,15 @@ def train(
     )
 
     def batch(
-        rows: np.ndarray, rng: np.random.Generator
+        subset: str, rng: np.random.Generator
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        crops = sample_crops(
-            background.signals, rows, config.crop_length, config.batch_size, rng
-        )
+        if isinstance(split, SignalSplit):
+            crops = sample_crops(
+                background.signals, getattr(split, subset),
+                config.crop_length, config.batch_size, rng,
+            )
+        else:
+            crops = samplers[subset].sample(config.batch_size, rng)
         simulation = simulate_randomized(crops, rate, rng, simulation_config)
         noisy, _ = center_and_scale(simulation.noisy_signals, config.scale)
         clean, _ = center_and_scale(simulation.clean_signals, config.scale)
@@ -140,7 +172,7 @@ def train(
     train_rng = np.random.default_rng(config.random_seed)
     validation_rng = np.random.default_rng(config.validation_seed)
     validation = [
-        batch(split.validation, validation_rng)
+        batch("validation", validation_rng)
         for _ in range(config.validation_batches)
     ]
 
@@ -150,7 +182,7 @@ def train(
     check_start = perf_counter()
     model.train()
     for step in range(1, config.num_steps + 1):
-        noisy, clean = batch(split.train, train_rng)
+        noisy, clean = batch("train", train_rng)
         optimizer.zero_grad()
         loss = demeaned_mse(model(noisy), clean)
         loss.backward()
@@ -189,8 +221,14 @@ def train(
         scale=config.scale,
         crop_length=config.crop_length,
         sampling_rate_hz=rate,
-        train_subjects=sorted(map(int, split.train_subjects)),
     )
+    if isinstance(split, SignalSplit):
+        checkpoint["train_subjects"] = sorted(map(int, split.train_subjects))
+    else:
+        checkpoint["train_subjects_by_dataset"] = {
+            name: sorted(map(int, subset.train_subjects))
+            for name, subset in split.items()
+        }
     checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=checkpoint_file.parent) as directory:
         temporary_path = Path(directory) / checkpoint_file.name

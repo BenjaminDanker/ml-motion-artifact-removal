@@ -19,24 +19,45 @@ def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
 
     import matplotlib.pyplot as plt
 
-    from benchmark.settings import BENCHMARK_V1
-    from pipelines.prepared_data import load_prepared_data
+    import numpy as np
+
+    from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
+    from pipelines.prepared_data import check_prepared_split, load_prepared_data
     from pipelines.reporting import write_report
+    from training.background import RaggedBackground
+    from training.splits import SignalSplit
     from visualization.plots import plot_loss_curves
 
     data, split = load_prepared_data(version)
-    benchmark = benchmark or BENCHMARK_V1
-    benchmark.check_split(
-        version.preparation.paths.raw_data_dir,
-        (*split.train_subjects, *split.validation_subjects),
-    )
+    benchmark = benchmark or (BENCHMARK_V2 if isinstance(split, dict) else BENCHMARK_V1)
+    check_prepared_split(version, split, benchmark)
     result = version.train(data, split)
+    if isinstance(data, RaggedBackground) and isinstance(split, dict):
+        lengths = np.diff(data.offsets)
+        sizes = {}
+        for name, subset in split.items():
+            dataset_lengths = lengths[data.datasets == name]
+            sizes[name] = {
+                label: {
+                    "subjects": subjects.size,
+                    "signals": rows.size,
+                    "samples": int(dataset_lengths[rows].sum()),
+                }
+                for label, rows, subjects in (
+                    ("train", subset.train, subset.train_subjects),
+                    ("validation", subset.validation, subset.validation_subjects),
+                    ("test", subset.test, subset.test_subjects),
+                )
+            }
+    else:
+        assert isinstance(split, SignalSplit) and not isinstance(data, RaggedBackground)
+        sizes = split.subset_sizes(data.time.size)
     write_report(
         version,
         "training",
         {
             "benchmark": benchmark.name,
-            "dataset": split.subset_sizes(data.time.size),
+            "dataset": sizes,
             **result,
         },
     )

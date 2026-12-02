@@ -5,9 +5,10 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 
-from benchmark.settings import BENCHMARK_V1, BenchmarkConfig
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2, BenchmarkConfig
 from methods.base import Version
 from methods.sequence import SequenceVersion
+from pipelines.prepare_background import prepare_background
 from pipelines.reporting import write_report
 from preprocessing.dataset_loading import load_resting_state_runs
 from preprocessing.hbo_cache import load_hbo_cache, save_hbo_cache
@@ -19,8 +20,12 @@ from training.splits import save_split, split_signals
 from visualization.plots import plot_example_run
 
 
-def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V1) -> None:
+def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     """Save this version's training data and subject split."""
+    if isinstance(version, SequenceVersion) and not version.legacy_background:
+        prepare_background(version, benchmark or BENCHMARK_V2)
+        return
+    benchmark = benchmark or BENCHMARK_V1
     start = perf_counter()
     config = version.preparation
     preprocessing = config.preprocessing

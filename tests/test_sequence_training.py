@@ -255,7 +255,7 @@ def test_sequence_prepare_train_and_evaluate(
         np.testing.assert_array_equal(
             recording["run_0_reference"], recording["run_0_preprocessed"]
         )
-    report_file = version.results_dir / "evaluation.json"
+    report_file = version.results_dir / "evaluation_benchmark_v1.json"
     evaluation = json.loads(report_file.read_text())
     assert evaluation["benchmark"] == benchmark.name
     simulated = evaluation["metrics"]["simulated"]["output"]

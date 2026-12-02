@@ -5,9 +5,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2
 from config import RESULTS_DIR
 
-_COLUMNS = (
+MetricColumn = tuple[str, str, str, str]
+_COLUMNS: tuple[MetricColumn, ...] = (
     (
         "simulated", "offset_free_rmse_m_mm", ".3e",
         "Error vs clean, offset-free (M·mm, lower is better)",
@@ -30,7 +32,8 @@ _COLUMNS = (
     ),
     (
         "real_motion", "motion_left_in", ".3f",
-        "Real motion left in (movement/quiet power, closest to 1 is best; below 1 = over-damped)",
+        "Real motion left in (movement/quiet power, closest to 1 is best, "
+        "below 1 = over-damped)",
     ),
     (
         "real_motion", "clean_stretches_kept_r", ".3f",
@@ -39,58 +42,96 @@ _COLUMNS = (
 )
 
 
-def _row(name: str, metrics: dict[str, Any], label: str) -> str:
+def _row(
+    name: str,
+    metrics: dict[str, Any],
+    label: str,
+    columns: tuple[MetricColumn, ...],
+    dataset: str | None,
+) -> str:
     cells = [name]
-    for part, metric, spec, _ in _COLUMNS:
-        value = metrics[part][label][metric]
+    for part, metric, spec, _ in columns:
+        scores = metrics[part]
+        if dataset is not None:
+            scores = scores["per_dataset"][dataset]
+        value = scores[label][metric]
         cells.append(format(value, spec) if value is not None else "—")
     return "| " + " | ".join(cells) + " |"
 
 
-def main(versions: Sequence[str] = (), results_root: Path = RESULTS_DIR) -> None:
+def _table(
+    reports: list[dict[str, Any]],
+    columns: tuple[MetricColumn, ...],
+    dataset: str | None = None,
+) -> list[str]:
+    headers = ["Version", *(header for _, _, _, header in columns)]
+    baseline = _row(
+        "Uncorrected input", reports[0]["metrics"], "uncorrected", columns, dataset
+    )
+    return [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join(["---"] * len(headers)) + " |",
+        baseline,
+        *(
+            _row(report["version"], report["metrics"], "output", columns, dataset)
+            for report in reports
+        ),
+    ]
+
+
+def main(
+    versions: Sequence[str] = (),
+    results_root: Path = RESULTS_DIR,
+    *,
+    benchmark: str = BENCHMARK_V2.name,
+) -> None:
     """Compare selected reports or discover all reports in the results root."""
+    filename = f"evaluation_{benchmark}.json"
     if versions:
-        paths = [
-            results_root / version / "evaluation.json"
-            for version in dict.fromkeys(versions)
-        ]
+        directories = [results_root / version for version in dict.fromkeys(versions)]
     else:
-        paths = sorted(results_root.glob("*/evaluation.json"))
-    if not paths:
-        raise FileNotFoundError(f"No evaluation reports found under {results_root}.")
+        found = {path.parent for path in results_root.glob(f"*/{filename}")}
+        if benchmark == BENCHMARK_V1.name:
+            found.update(path.parent for path in results_root.glob("*/evaluation.json"))
+        directories = sorted(found)
+    if not directories:
+        raise FileNotFoundError(
+            f"No {benchmark} evaluation reports found under {results_root}."
+        )
     reports = []
-    for path in paths:
+    for directory in directories:
+        path = directory / filename
+        if benchmark == BENCHMARK_V1.name and not path.is_file():
+            legacy = directory / "evaluation.json"
+            if legacy.is_file():
+                path = legacy
         if not path.is_file():
             raise FileNotFoundError(
                 f"Missing evaluation report {path}. "
-                f"Run `uv run main.py evaluate {path.parent.name}` first."
+                f"Run `uv run main.py evaluate {directory.name} "
+                f"--benchmark {benchmark}` first."
             )
         reports.append(json.loads(path.read_text(encoding="utf-8")))
 
     benchmarks = {report.get("benchmark") for report in reports}
-    if len(benchmarks) > 1:
+    if benchmarks != {benchmark}:
         names = ", ".join(sorted(name or "(unrecorded)" for name in benchmarks))
         raise ValueError(
             f"Cannot compare reports from different benchmarks ({names})."
         )
-    benchmark = reports[0].get("benchmark")
-    if benchmark is None:
-        raise ValueError("Reports lack a benchmark name. Evaluate the versions again.")
     inputs = reports[0].get("benchmark_inputs")
     if any(report.get("benchmark_inputs") != inputs for report in reports[1:]):
         raise ValueError(
             f"Reports for {benchmark} use different benchmark inputs. Evaluate again."
         )
 
-    headers = ["Version", *(header for _, _, _, header in _COLUMNS)]
-    lines = [
-        f"# Comparison on {benchmark}",
-        "",
-        "| " + " | ".join(headers) + " |",
-        "| " + " | ".join(["---"] * len(headers)) + " |",
-        _row("Uncorrected input", reports[0]["metrics"], "uncorrected"),
-        *(_row(report["version"], report["metrics"], "output") for report in reports),
-    ]
+    lines = [f"# Comparison on {benchmark}", "", *_table(reports, _COLUMNS)]
+    for part, title in (("simulated", "Simulated"), ("real_motion", "Real motion")):
+        columns = tuple(column for column in _COLUMNS if column[0] == part)
+        for dataset in sorted(reports[0]["metrics"][part].get("per_dataset", {})):
+            lines.extend([
+                "", f"## {title} · {dataset}", "", *_table(reports, columns, dataset)
+            ])
     table = "\n".join(lines) + "\n"
-    (results_root / "comparison.md").write_text(table, encoding="utf-8")
+    (results_root / f"comparison_{benchmark}.md").write_text(table, encoding="utf-8")
     print(table, end="")

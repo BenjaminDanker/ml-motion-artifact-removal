@@ -2,16 +2,32 @@
 
 import numpy as np
 
+from benchmark.settings import BENCHMARK_V2, BenchmarkConfig
+from datasets import ds007420
 from methods.base import Version
 from methods.sequence import SequenceVersion
 from simulation.training_pairs import TrainingPairs, load_training_pairs
-from training.background import BackgroundSignals, load_background
-from training.splits import SignalSplit, load_split
+from training.background import Background, RaggedBackground, load_background
+from training.splits import PreparedSplit, SignalSplit, load_split
+
+
+def check_prepared_split(
+    version: Version, split: PreparedSplit, benchmark: BenchmarkConfig
+) -> None:
+    """Protect benchmark subjects using each split's dataset identity."""
+    paths = version.preparation.paths
+    splits = {ds007420.NAME: split} if isinstance(split, SignalSplit) else split
+    for name, subset in splits.items():
+        root = paths.dataset_root(name)
+        subjects = (*subset.train_subjects, *subset.validation_subjects)
+        benchmark.check_split(root, subjects, name)
+        if name != ds007420.NAME and benchmark.name != BENCHMARK_V2.name:
+            BENCHMARK_V2.check_split(root, subjects, name)
 
 
 def load_prepared_data(
     version: Version,
-) -> tuple[TrainingPairs | BackgroundSignals, SignalSplit]:
+) -> tuple[TrainingPairs | Background, PreparedSplit]:
     """Require both artifacts and verify the split refers to the saved rows."""
     data_path = version.training_data_file
     if isinstance(version, SequenceVersion):
@@ -30,7 +46,25 @@ def load_prepared_data(
 
     data = load_data(data_path)
     split = load_split(version.data_split_file)
-    if not np.array_equal(split.signal_subjects, data.subject_numbers):
+    if isinstance(data, RaggedBackground):
+        matches = (
+            isinstance(version, SequenceVersion)
+            and not version.legacy_background
+            and isinstance(split, dict)
+            and tuple(split) == version.background_datasets
+            and set(split) == set(data.datasets)
+            and data.sampling_rate_hz == version.background_sampling_rate_hz
+            and all(np.array_equal(
+                subset.signal_subjects, data.subject_numbers[data.datasets == name]
+            ) for name, subset in split.items())
+        )
+    else:
+        matches = (
+            (not isinstance(version, SequenceVersion) or version.legacy_background)
+            and isinstance(split, SignalSplit)
+            and np.array_equal(split.signal_subjects, data.subject_numbers)
+        )
+    if not matches:
         raise ValueError(
             f"The split at {version.data_split_file} no longer matches the rows in "
             f"{data_path}. Run {prepare} again."
