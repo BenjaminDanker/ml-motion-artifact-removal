@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4
 from config import RESULTS_DIR
 
 MetricColumn = tuple[str, str, str, str]
@@ -38,6 +38,18 @@ _COLUMNS: tuple[MetricColumn, ...] = (
     (
         "real_motion", "clean_stretches_kept_r", ".3f",
         "Real clean stretches kept (r, 1 = untouched, higher is better)",
+    ),
+)
+_RESPONSE_COLUMNS: tuple[MetricColumn, ...] = (
+    (
+        "semi_simulated", "hbo_amplitude_error_percent", ".2f",
+        "HbO brain response added to real motion recordings "
+        "(amplitude error, % of true, lower is better)",
+    ),
+    (
+        "semi_simulated", "hbr_amplitude_error_percent", ".2f",
+        "HbR brain response added to real motion recordings "
+        "(amplitude error, % of true, lower is better)",
     ),
 )
 
@@ -125,9 +137,14 @@ def main(
             f"Reports for {benchmark} use different benchmark inputs. Evaluate again."
         )
 
-    lines = [f"# Comparison on {benchmark}", "", *_table(reports, _COLUMNS)]
-    for part, title in (("simulated", "Simulated"), ("real_motion", "Real motion")):
-        columns = tuple(column for column in _COLUMNS if column[0] == part)
+    sections = (("simulated", "Simulated"), ("real_motion", "Real motion"))
+    all_columns = _COLUMNS
+    if benchmark == BENCHMARK_V4.name:
+        sections += (("semi_simulated", "Semi-simulated real motion"),)
+        all_columns += _RESPONSE_COLUMNS
+    lines = [f"# Comparison on {benchmark}", "", *_table(reports, all_columns)]
+    for part, title in sections:
+        columns = tuple(column for column in all_columns if column[0] == part)
         for dataset in sorted(reports[0]["metrics"][part].get("per_dataset", {})):
             lines.extend([
                 "", f"## {title} · {dataset}", "", *_table(reports, columns, dataset)

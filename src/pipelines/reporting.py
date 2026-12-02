@@ -33,6 +33,7 @@ def write_report(version: Version, stage: str, report: dict[str, object]) -> Non
             ("windowed_inference", False),
             ("channels_per_crop", None), ("temporal_attention", False),
             ("output_low_pass_hz", None), ("motion_gate", None),
+            ("run_simulation", None),
         ):
             if settings.get(key) == default:
                 settings.pop(key, None)

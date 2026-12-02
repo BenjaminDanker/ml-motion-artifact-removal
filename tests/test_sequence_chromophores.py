@@ -1,4 +1,5 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -6,7 +7,11 @@ import torch
 from torch import nn
 
 from evaluation.sequence import LoadedSequenceDenoiser
+from methods.base import Version
 from methods.registry import REGISTRY
+from methods.unet.versions import UNetVersion
+from simulation.run import RunSimulation, RunSimulationConfig
+from training import chromophores
 from training.background import RaggedBackground
 from training.crops import BalancedRunCropSampler
 from training.schedules import warmup_cosine_rate
@@ -22,6 +27,54 @@ def single_torch_thread() -> Iterator[None]:
         yield
     finally:
         torch.set_num_threads(threads)
+
+
+def test_broad_unet_uses_the_preset_on_training_and_validation_crops(
+    version_at: Callable[[str], Version], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version = version_at("unet_v14")
+    assert isinstance(version, UNetVersion) and version.training is not None
+    version = replace(
+        version, widths=(8, 16), training=replace(
+            version.training, batch_size=2, crop_length=64,
+            validation_batches=1, device="cpu",
+        ),
+    )
+    subjects = np.arange(1, 4)
+    signals = np.repeat(np.tile([0, 1e-5, 2e-5], 2), 64)
+    background = RaggedBackground(
+        signals, np.arange(7) * 64, np.tile(subjects, 2),
+        np.repeat(version.background_datasets, 3), 8, hbr=-signals,
+        wavelengths=np.tile([760, 850], (6, 1)),
+    )
+    split = SignalSplit(
+        subjects, np.array([0]), np.array([1]), np.array([2]),
+        subjects[:1], subjects[1:2], subjects[2:],
+    )
+    original = chromophores.simulate_run
+    crops = []
+
+    class FirstTrainingCrop(Exception):
+        """Stop as soon as the training sampler is used."""
+
+    def capture(
+        hbo: np.ndarray, rate: float, rng: np.random.Generator,
+        config: RunSimulationConfig, *, background_hbr: np.ndarray,
+        wavelengths: tuple[float, float],
+    ) -> RunSimulation:
+        assert config is version.run_simulation and hbo.shape == (1, 64)
+        crops.append(hbo[0, 0])
+        if hbo[0, 0] == 0:
+            raise FirstTrainingCrop
+        return original(
+            hbo, rate, rng, config, background_hbr=background_hbr,
+            wavelengths=wavelengths,
+        )
+
+    monkeypatch.setattr(chromophores, "simulate_run", capture)
+    with pytest.raises(FirstTrainingCrop):
+        version.train(background, dict.fromkeys(version.background_datasets, split))
+    assert crops == [1e-5, 1e-5, 0]
 
 
 @pytest.mark.parametrize(

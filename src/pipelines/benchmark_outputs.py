@@ -18,7 +18,7 @@ def save_outputs(
     motion: list[MotionResult],
     denoised_hbr: dict[int, np.ndarray],
 ) -> None:
-    """Save predictions and the two benchmark figures."""
+    """Save predictions, injected designs, and the two benchmark figures."""
     version.processed_dir.mkdir(parents=True, exist_ok=True)
     version.results_dir.mkdir(parents=True, exist_ok=True)
     simulated_file = version.denoised_benchmark_file
@@ -52,6 +52,14 @@ def save_outputs(
         motion_arrays[f"run_{index}_denoised"] = result.denoised
         if result.denoised_hbr is not None:
             motion_arrays[f"run_{index}_denoised_hbr"] = result.denoised_hbr
+        for number, injection in enumerate(result.injected):
+            prefix = f"run_{index}_injection_{number}"
+            for key, values in vars(injection.design).items():
+                motion_arrays[f"{prefix}_{key}"] = values
+            motion_arrays[f"{prefix}_denoised"] = injection.denoised
+            if injection.denoised_hbr is not None:
+                hbr_key = f"{prefix}_denoised_hbr"
+                motion_arrays[hbr_key] = injection.denoised_hbr
     np.savez_compressed(
         motion_file,
         benchmark=config.name,

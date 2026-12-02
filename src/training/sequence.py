@@ -127,6 +127,7 @@ def train(
     dataset_weights: tuple[float, ...] | None = None,
     artifact_banks: dict[str, ArtifactBank] | None = None,
     artifact_bank_fraction: float = 0.5,
+    run_simulation: RunSimulationConfig | None = None,
 ) -> TrainingResult:
     """Fit a sequence model and keep the best validation weights."""
     if min(
@@ -149,6 +150,8 @@ def train(
         )
 
     both = input_mode == "hbo-hbr"
+    if run_simulation is not None and not both:
+        raise ValueError("Run simulation settings require HbO and HbR.")
     if both and (
         not isinstance(background, RaggedBackground) or background.hbr is None
         or background.wavelengths is None
@@ -195,11 +198,13 @@ def train(
     simulation_config = RandomizedSimulationConfig(
         artifact_lowpass_probability=config.artifact_lowpass_probability
     )
-    chromophore_config = RunSimulationConfig(
-        hbr_hrf=True, chromophore_artifacts=True,
-        shared_motion=channels_per_crop is not None,
-        artifact_lowpass_probability=config.artifact_lowpass_probability,
-    ) if both else None
+    chromophore_config = run_simulation
+    if both and chromophore_config is None:
+        chromophore_config = RunSimulationConfig(
+            hbr_hrf=True, chromophore_artifacts=True,
+            shared_motion=channels_per_crop is not None,
+            artifact_lowpass_probability=config.artifact_lowpass_probability,
+        )
     start = perf_counter()
     device = select_device(config.device)
     torch.manual_seed(config.random_seed)

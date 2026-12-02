@@ -5,10 +5,19 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from benchmark.motion import MotionRecording, MotionRun
+from benchmark.motion import (
+    ChromophoreMotionRecording,
+    MotionRecording,
+    MotionRun,
+)
 from benchmark.motion_metrics import motion_indicators, summarize_motion
 from benchmark.pooled_simulation import SimulationScores, pool_scores
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.semi_simulated import InjectedResult, amplitude_samples
+from benchmark.settings import (
+    BenchmarkConfig,
+    BenchmarkV2Config,
+    BenchmarkV4Config,
+)
 from benchmark.simulated import SimulatedBenchmark, SimulatedGroups, SimulatedRunBenchmark
 from evaluation.metrics import dilate_events, score_simulated
 
@@ -19,6 +28,7 @@ class MotionResult:
     recording: MotionRecording
     denoised: np.ndarray
     denoised_hbr: np.ndarray | None = None
+    injected: tuple[InjectedResult, ...] = ()
 
 
 def _grouped_metrics(
@@ -108,6 +118,43 @@ def real_motion_metrics(
             subject: score(subjects == subject) for subject in config.subjects
         },
     }
+
+
+def semi_simulated_metrics(
+    results: list[MotionResult], config: BenchmarkV4Config,
+) -> dict[str, object]:
+    """Pool amplitude errors by dataset, subject and overall."""
+    start = config.skip_leading_samples
+    samples = []
+    datasets = []
+    subjects = []
+    for result in results:
+        assert isinstance(result.recording, ChromophoreMotionRecording)
+        for injection in result.injected:
+            samples.append(amplitude_samples(result.recording, injection, start))
+            datasets.append(result.run.dataset)
+            subjects.append(result.run.subject)
+
+    def score(keep: np.ndarray) -> dict[str, dict[str, float | None]]:
+        selected = [
+            design for design, include in zip(samples, keep, strict=True)
+            if include
+        ]
+        metrics: dict[str, dict[str, float | None]] = {
+            "uncorrected": {}, "output": {},
+        }
+        for label, values in metrics.items():
+            for chromophore in ("hbo", "hbr"):
+                errors, true = np.concatenate([
+                    design[label][chromophore] for design in selected
+                ]).T
+                values[f"{chromophore}_amplitude_error_percent"] = (
+                    float(100 * np.sqrt(np.mean(errors**2)) / true.mean())
+                    if true.size else None
+                )
+        return metrics
+
+    return _grouped_metrics(np.array(datasets), np.array(subjects), score)
 
 
 def simulated_group_metrics(

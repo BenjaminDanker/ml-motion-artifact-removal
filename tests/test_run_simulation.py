@@ -5,9 +5,11 @@ import numpy as np
 import pytest
 from scipy.signal import butter, sosfiltfilt
 
+from benchmark.settings import BENCHMARK_V3
+from preprocessing import hemoglobin
 from preprocessing.hemoglobin import od_to_hemoglobin_matrix
 from simulation.randomized import simulate_randomized
-from simulation.run import RunSimulationConfig, simulate_run
+from simulation.run import BROAD_MOTION, RunSimulationConfig, simulate_run
 from simulation.run_motion import _event_channels
 
 
@@ -24,6 +26,73 @@ def test_run_simulation_defaults_preserve_legacy_arrays_and_rng() -> None:
     # HbO artifacts without HbR ones would leave HbR looking perfectly clean.
     with pytest.raises(ValueError, match="chromophore_artifacts"):
         simulate_run(background, 8, np.random.default_rng(173), background_hbr=background)
+
+
+def test_benchmark_v3_uses_recording_wavelengths_without_advancing_rng() -> None:
+    config = BENCHMARK_V3.simulation
+    assert config.artifact_wavelength_pairs == ()
+    assert config.artifact_wavelength_ratio_range == (0.8, 1.25)
+    wavelengths = (690, 830)
+    background = np.random.default_rng(432).normal(0, 1e-5, (5, 701))
+    rng = Mock(wraps=np.random.default_rng(104))
+    baseline = simulate_run(
+        background, BENCHMARK_V3.sampling_rate_hz, rng, config,
+        background_hbr=background * 0.5, wavelengths=wavelengths,
+    )
+    rng.spawn.assert_not_called()
+    equivalent = simulate_run(
+        background, BENCHMARK_V3.sampling_rate_hz, np.random.default_rng(104),
+        replace(config, artifact_wavelength_pairs=(wavelengths,)),
+        background_hbr=background * 0.5,
+    )
+    for chromophore in ("hbo", "hbr"):
+        for key, values in vars(getattr(baseline, chromophore)).items():
+            assert values.tobytes() == getattr(
+                getattr(equivalent, chromophore), key
+            ).tobytes()
+
+
+def test_artifact_wavelength_pair_is_drawn_once_per_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    convert = Mock(wraps=hemoglobin.od_to_hemoglobin_matrix)
+    monkeypatch.setattr(hemoglobin, "od_to_hemoglobin_matrix", convert)
+    background = np.zeros((4, 800))
+    ratio = 0.85
+    config = replace(
+        BROAD_MOTION, artifact_wavelength_ratio_range=(ratio, ratio),
+        hrf_free_fraction=1,
+    )
+    rng = np.random.default_rng(29)
+    for _ in range(8):
+        result = simulate_run(background, 8, rng, config, background_hbr=background)
+        (pair,), _ = convert.call_args
+        oxy, deoxy = od_to_hemoglobin_matrix(pair) @ [1, ratio]
+        assert result.hbr is not None and result.hbo.artifact_event_mask.any()
+        np.testing.assert_allclose(
+            result.hbr.noisy_signals, result.hbo.noisy_signals * (deoxy / oxy),
+            atol=1e-18,
+        )
+    assert convert.call_count == 8
+    assert {call.args[0] for call in convert.call_args_list} == set(
+        config.artifact_wavelength_pairs
+    )
+
+
+def test_broad_simulation_generates_both_relative_motion_signs() -> None:
+    background = np.zeros((4, 240))
+    config = replace(BROAD_MOTION, hrf_free_fraction=1, shifts_per_second=0)
+    rng = Mock(wraps=np.random.default_rng(10))
+    rng.poisson.side_effect = lambda mean: int(mean > 0)
+    signs = set()
+    for _ in range(30):
+        result = simulate_run(background, 8, rng, config, background_hbr=background)
+        assert result.hbr is not None
+        products = result.hbo.noisy_signals * result.hbr.noisy_signals
+        event_signs = np.sign(products[result.hbo.artifact_event_mask])
+        assert np.unique(event_signs).size == 1
+        signs.update(event_signs)
+    assert signs == {-1, 1}
 
 
 def test_hbr_hrf_has_a_per_row_ratio_and_delay() -> None:

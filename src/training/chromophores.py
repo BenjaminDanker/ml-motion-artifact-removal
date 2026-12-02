@@ -16,7 +16,7 @@ def chromophore_batch(
     config: RunSimulationConfig,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Simulate one batch with the true wavelength pair for each crop."""
+    """Simulate and scale a batch of independent crops or run crops."""
     assert background.hbr is not None and background.wavelengths is not None
     rows, indices = sampler.sample_indices(batch_size, rng)
     hbo, hbr = background.signals[indices], background.hbr[indices]
@@ -25,6 +25,12 @@ def chromophore_batch(
     clean = np.empty_like(noisy)
     if isinstance(sampler, BalancedRunCropSampler):
         groups = [(index, pair[0]) for index, pair in enumerate(wavelengths)]
+    elif config.shared_motion or config.artifact_wavelength_pairs:
+        # Each independently sampled crop is a separate simulation.
+        groups = [
+            (slice(index, index + 1), pair)
+            for index, pair in enumerate(wavelengths)
+        ]
     else:
         # Batch independent rows recorded at the same wavelengths.
         pairs, inverse = np.unique(wavelengths, axis=0, return_inverse=True)

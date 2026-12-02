@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from methods.sequence_inputs import SequenceInputMode
     from simulation.artifact_bank import ArtifactBank
+    from simulation.run import RunSimulationConfig
     from simulation.training_pairs import TrainingPairs
     from training.background import Background
     from training.splits import PreparedSplit
@@ -47,6 +48,7 @@ class SequenceVersion(Version):
     channels_per_crop: int | None = None
     output_low_pass_hz: float | None = None
     motion_gate: float | None = None
+    run_simulation: RunSimulationConfig | None = None
 
     @property
     def requires_hbr(self) -> bool:
@@ -138,4 +140,5 @@ class SequenceVersion(Version):
             dataset_weights=self.background_weights,
             artifact_banks={name: bank for name, (bank, _) in banks.items()},
             artifact_bank_fraction=fraction,
+            run_simulation=self.run_simulation,
         )

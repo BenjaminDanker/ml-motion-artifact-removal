@@ -1,7 +1,7 @@
 """Frozen settings and subject protection for the shared benchmark."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from math import isfinite
 from pathlib import Path
 
@@ -9,7 +9,7 @@ from config import CLASSICAL_DENOISING, PathsConfig, PreprocessingConfig
 from datasets import ds005929, ds006377, ds007420
 from datasets.bids import subject_numbers
 from simulation.randomized import RandomizedSimulationConfig
-from simulation.run import RunSimulationConfig
+from simulation.run import BROAD_MOTION, SHARED_MOTION, RunSimulationConfig
 
 
 @dataclass(frozen=True)
@@ -91,14 +91,32 @@ class BenchmarkV2Config(BenchmarkConfig):
 @dataclass(frozen=True)
 class BenchmarkV3Config(BenchmarkV2Config):
     name: str = "benchmark_v3"
-    simulation: RunSimulationConfig = field(default_factory=lambda: RunSimulationConfig(
-        hbr_hrf=True, chromophore_artifacts=True, shared_motion=True,
-    ))
+    simulation: RunSimulationConfig = SHARED_MOTION
+
+
+@dataclass(frozen=True)
+class BenchmarkV4Config(BenchmarkV3Config):
+    name: str = "benchmark_v4"
+    simulation: RunSimulationConfig = BROAD_MOTION
 
 
 BENCHMARK_V1 = BenchmarkConfig()
 BENCHMARK_V2 = BenchmarkV2Config()
 BENCHMARK_V3 = BenchmarkV3Config()
+BENCHMARK_V4 = BenchmarkV4Config()
 BENCHMARKS = {
-    config.name: config for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3)
+    config.name: config
+    for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BENCHMARK_V4)
 }
+
+
+def benchmark_settings(config: BenchmarkConfig) -> dict[str, object]:
+    """Serialize settings while preserving the published v3 defaults."""
+    settings = asdict(config)
+    if (
+        isinstance(config, BenchmarkV3Config)
+        and not isinstance(config, BenchmarkV4Config)
+        and not config.simulation.artifact_wavelength_pairs
+    ):
+        settings["simulation"].pop("artifact_wavelength_pairs")
+    return settings

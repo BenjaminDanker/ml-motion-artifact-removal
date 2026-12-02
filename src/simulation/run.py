@@ -1,6 +1,6 @@
 """Optional two-chromophore and multichannel motion simulation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -37,6 +37,7 @@ class RunSimulationConfig(RandomizedSimulationConfig):
     # give median |r| 0.93 without and 0.71 with modest background signal.
     shared_delay_max_sec: float = 1.0
     shared_width_scale_range: tuple[float, float] = (0.5, 2.0)
+    artifact_wavelength_pairs: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -60,6 +61,23 @@ class RunSimulationConfig(RandomizedSimulationConfig):
         low, high = self.artifact_wavelength_ratio_range
         if not 0 < low <= high < np.inf:
             raise ValueError("Wavelength ratio bounds must be finite and positive.")
+        for short, long in self.artifact_wavelength_pairs:
+            if not 0 < short < long < np.inf:
+                raise ValueError(
+                    "Artifact wavelength pairs must be finite and increasing."
+                )
+
+
+SHARED_MOTION = RunSimulationConfig(
+    hbr_hrf=True, chromophore_artifacts=True, shared_motion=True,
+)
+# Broaden the optical model across a chromophore zero so HbO and HbR can
+# move together or in opposite directions, without fitting to a test set.
+BROAD_MOTION = replace(
+    SHARED_MOTION,
+    artifact_wavelength_pairs=((760, 850), (690, 830)),
+    artifact_wavelength_ratio_range=(0.3, 1.5),
+)
 
 
 @dataclass(frozen=True)

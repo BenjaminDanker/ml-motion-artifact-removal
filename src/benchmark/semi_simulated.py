@@ -1,0 +1,106 @@
+"""Inject block responses into real motion and recover their amplitudes."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import numpy as np
+
+from benchmark.motion import ChromophoreMotionRecording, MotionRun
+from benchmark.settings import BenchmarkV4Config
+from simulation.hrf import spm_response
+
+
+@dataclass(frozen=True)
+class ResponseDesign:
+    """Shared onsets and regressors with signed, per-channel amplitudes."""
+
+    onsets_sec: np.ndarray
+    regressors: np.ndarray  # (chromophores, samples), ordered HbO, HbR
+    amplitudes: np.ndarray  # (chromophores, channels), in M·mm
+
+
+@dataclass(frozen=True)
+class InjectedResult:
+    """One injected design and the method outputs on its run."""
+
+    design: ResponseDesign
+    denoised: np.ndarray
+    denoised_hbr: np.ndarray | None
+
+
+def response_designs(
+    run: MotionRun, shape: tuple[int, int], config: BenchmarkV4Config,
+) -> Iterator[ResponseDesign]:
+    """Draw three seeded designs on the run's sample grid."""
+    channels, samples = shape
+    rate = config.sampling_rate_hz
+    block_samples = round(20 * rate)
+    if not 1 <= block_samples <= samples:
+        raise ValueError(
+            f"A 20 s response block does not fit in {run.recording_path}."
+        )
+    last_onset = (samples - block_samples) / rate
+    kernel = spm_response(rate)
+    peak = np.convolve(np.ones(block_samples), kernel).max()
+    if peak <= 0:
+        raise ValueError("The sampling rate is too low for the block response.")
+    kernel /= peak
+    indices = np.arange(samples)
+    low, high = config.simulation.hrf_amplitude_range_m_mm
+    if not 0 <= low <= high < np.inf or high == 0:
+        raise ValueError("Injected amplitudes must be finite and positive.")
+    seed = np.random.SeedSequence([
+        config.random_seed, int(run.dataset[2:]), run.subject, run.run,
+    ])
+    for child in seed.spawn(3):
+        rng = np.random.default_rng(child)
+        onsets = [rng.uniform(0, min(15, last_onset))]
+        onset = onsets[-1] + rng.uniform(30, 50)
+        while onset <= last_onset:
+            onsets.append(onset)
+            onset += rng.uniform(30, 50)
+        blocks = np.zeros(samples)
+        for onset in onsets:
+            start = round(onset * rate)
+            blocks[start : start + block_samples] = 1
+        hbo = np.convolve(blocks, kernel)[:samples]
+        hbr = np.interp(indices - 0.5 * rate, indices, hbo, left=0)
+        amplitudes = rng.uniform((low + high) / 2, high, size=channels)
+        yield ResponseDesign(
+            np.asarray(onsets), np.stack((hbo, hbr)),
+            np.stack((amplitudes, -0.3 * amplitudes)),
+        )
+
+
+def amplitude_samples(
+    recording: ChromophoreMotionRecording, result: InjectedResult, start: int,
+) -> dict[str, dict[str, np.ndarray]]:
+    """Return per-channel pairs of coefficient error and true magnitude."""
+    scores: dict[str, dict[str, np.ndarray]] = {
+        "uncorrected": {}, "output": {},
+    }
+    for chromophore, reference, output, regressor, true in zip(
+        ("hbo", "hbr"), (recording.reference, recording.reference_hbr),
+        (result.denoised, result.denoised_hbr),
+        result.design.regressors, result.design.amplitudes, strict=True,
+    ):
+        regressor = regressor[start:]
+        drift = np.linspace(-1, 1, regressor.size)
+        design = np.column_stack((regressor, np.ones_like(drift), drift))
+        uncorrected = reference[:, start:] + true[:, None] * regressor
+        signals = (
+            uncorrected if output is None
+            else np.concatenate((uncorrected, output[:, start:]))
+        )
+        betas, _, rank, _ = np.linalg.lstsq(design, signals.T, rcond=None)
+        if rank != design.shape[1]:
+            raise ValueError("The injected response GLM is rank deficient.")
+        channels = true.size
+        scores["uncorrected"][chromophore] = np.column_stack((
+            betas[0, :channels] - true, np.abs(true),
+        ))
+        scores["output"][chromophore] = (
+            np.column_stack((betas[0, channels:] - true, np.abs(true)))
+            if output is not None else np.empty((0, 2))
+        )
+    return scores

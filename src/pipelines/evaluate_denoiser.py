@@ -1,6 +1,5 @@
 """Evaluate a method version on the shared simulated and real-motion benchmark."""
 
-from dataclasses import asdict
 from math import isclose
 from pathlib import Path
 from time import perf_counter
@@ -10,6 +9,7 @@ import numpy as np
 from benchmark.evaluation import (
     MotionResult,
     real_motion_metrics,
+    semi_simulated_metrics,
     simulated_group_metrics,
     simulated_metrics,
 )
@@ -19,11 +19,14 @@ from benchmark.motion import (
     find_motion_runs,
     load_motion_recording,
 )
+from benchmark.semi_simulated import InjectedResult, response_designs
 from benchmark.settings import (
     BENCHMARK_V3,
     BenchmarkConfig,
     BenchmarkV2Config,
     BenchmarkV3Config,
+    BenchmarkV4Config,
+    benchmark_settings,
 )
 from benchmark.simulated import (
     SimulatedBenchmark,
@@ -170,9 +173,15 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
     real_results: list[MotionResult] = []
     motion_signal_seconds: list[float] = []
     motion_seconds = 0.0
+    injected_signal_seconds: list[float] = []
+    injected_seconds = 0.0
     for run in sources:
         recording = load_motion_recording(
             run, benchmark, version.denoising.preprocessing
+        )
+        wavelengths = (
+            recording_wavelengths(run.dataset, run.recording_path)
+            if method.requires_wavelengths else None
         )
         output, output_hbr, elapsed = _denoise(
             method,
@@ -182,11 +191,32 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
             motion_signal_seconds,
             (recording.preprocessed_hbr, recording.channel_labels)
             if isinstance(recording, ChromophoreMotionRecording) else None,
-            recording_wavelengths(run.dataset, run.recording_path)
-            if method.requires_wavelengths else None,
+            wavelengths,
         )
         motion_seconds += elapsed
-        real_results.append(MotionResult(run, recording, output, output_hbr))
+        injected = []
+        if isinstance(benchmark, BenchmarkV4Config):
+            assert isinstance(recording, ChromophoreMotionRecording)
+            shape = recording.preprocessed.shape
+            for design in response_designs(run, shape, benchmark):
+                hbo, hbr = (
+                    design.amplitudes[:, :, None] * design.regressors[:, None, :]
+                )
+                run_input = (
+                    recording.preprocessed_hbr + hbr, recording.channel_labels,
+                )
+                injected_hbo, injected_hbr, elapsed = _denoise(
+                    method, recording.preprocessed + hbo, benchmark,
+                    str(run.recording_path), injected_signal_seconds,
+                    run_input, wavelengths,
+                )
+                injected_seconds += elapsed
+                injected.append(InjectedResult(
+                    design, injected_hbo, injected_hbr
+                ))
+        real_results.append(MotionResult(
+            run, recording, output, output_hbr, tuple(injected)
+        ))
 
     if isinstance(benchmark, BenchmarkV2Config):
         simulated_scores = simulated_group_metrics(groups, denoised, benchmark)
@@ -201,14 +231,25 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
             [groups[index] for index in denoised_hbr],
             list(denoised_hbr.values()), benchmark, hbr=True,
         )
+    if isinstance(benchmark, BenchmarkV4Config):
+        metrics["semi_simulated"] = semi_simulated_metrics(
+            real_results, benchmark
+        )
     save_outputs(version, benchmark, groups, denoised, real_results, denoised_hbr)
-    inference_seconds = simulated_seconds + motion_seconds
-    signal_seconds = simulated_signal_seconds + motion_signal_seconds
+    inference_seconds = simulated_seconds + motion_seconds + injected_seconds
+    signal_seconds = (
+        simulated_signal_seconds + motion_signal_seconds
+        + injected_signal_seconds
+    )
     signal_count = sum(output.shape[0] for output in denoised)
     lengths = sorted({output.shape[1] for output in denoised})
+    extra_timings = (
+        {"semi_simulated_inference_seconds": injected_seconds}
+        if isinstance(benchmark, BenchmarkV4Config) else {}
+    )
     report = {
         "benchmark": benchmark.name,
-        "benchmark_settings": asdict(benchmark),
+        "benchmark_settings": benchmark_settings(benchmark),
         "benchmark_inputs": {"simulated": cache_file.stem, "real_motion": motion_id},
         "device": method.device,
         "checkpoint_path": (
@@ -235,6 +276,7 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
             "inference_seconds_per_signal": signal_seconds,
             "simulated_inference_seconds": simulated_seconds,
             "real_motion_inference_seconds": motion_seconds,
+            **extra_timings,
             "pipeline_seconds": perf_counter() - start,
         },
     }

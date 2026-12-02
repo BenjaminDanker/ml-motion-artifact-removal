@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from config import ArtifactBankConfig, SequenceTrainingConfig
 from datasets import ds006377, ds007420
 from methods.sequence import ModelSettings, SequenceVersion
+from simulation.run import BROAD_MOTION, RunSimulationConfig
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,6 +50,18 @@ LONG_COSINE = replace(
 
 HBO_HBR_LONG = replace(
     LONG_COSINE, name="unet_v10_hbo-hbr-long", input_mode="hbo-hbr",
+)
+
+# unet_v10's training simulation with only BROAD_MOTION's optical breadth added.
+BROAD_TRAINING = RunSimulationConfig(
+    hbr_hrf=True, chromophore_artifacts=True,
+    artifact_lowpass_probability=SequenceTrainingConfig.artifact_lowpass_probability,
+    artifact_wavelength_pairs=BROAD_MOTION.artifact_wavelength_pairs,
+    artifact_wavelength_ratio_range=BROAD_MOTION.artifact_wavelength_ratio_range,
+)
+
+HBO_HBR_BROAD = replace(
+    HBO_HBR_LONG, name="unet_v14_hbo-hbr-broad", run_simulation=BROAD_TRAINING,
 )
 
 
@@ -99,5 +112,11 @@ VERSIONS = (
     replace(
         HBO_HBR_LONG, name="unet_v13_hbo-hbr-gated", training=None,
         checkpoint_source=HBO_HBR_LONG.name, output_low_pass_hz=0.5, motion_gate=1.0,
+    ),
+    HBO_HBR_BROAD,
+    replace(
+        HBO_HBR_BROAD, name="unet_v15_hbo-hbr-broad-gated", training=None,
+        checkpoint_source=HBO_HBR_BROAD.name,
+        output_low_pass_hz=0.5, motion_gate=1.0,
     ),
 )

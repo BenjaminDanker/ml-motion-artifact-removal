@@ -57,6 +57,11 @@ def run_artifacts(
     if config.chromophore_artifacts:
         from preprocessing.hemoglobin import od_to_hemoglobin_matrix
 
+        pairs = config.artifact_wavelength_pairs
+        if pairs:
+            # Use a child stream so the pair draw leaves the HRF draws intact.
+            pair_rng, = rng.spawn(1)
+            wavelengths = pairs[pair_rng.integers(len(pairs))]
         conversion = od_to_hemoglobin_matrix(wavelengths)
         hbo_per_equal_od = abs(conversion[0].sum())
         if hbo_per_equal_od == 0:

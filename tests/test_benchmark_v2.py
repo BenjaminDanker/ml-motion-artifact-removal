@@ -10,11 +10,22 @@ import pytest
 
 import main as cli
 from benchmark import simulated
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BenchmarkConfig
+from benchmark.motion import ChromophoreMotionRecording, MotionRun
+from benchmark.semi_simulated import response_designs
+from benchmark.settings import (
+    BENCHMARK_V1,
+    BENCHMARK_V2,
+    BENCHMARK_V3,
+    BENCHMARK_V4,
+    BENCHMARKS,
+    BenchmarkConfig,
+)
+from config import PreprocessingConfig
 from datasets import ds005929, ds006377, ds007420
 from datasets.bids import events_path
 from methods.base import Denoiser, Version
 from pipelines import compare_evaluations, evaluate_denoiser
+from simulation.run import BROAD_MOTION
 from training.splits import split_ds006377
 
 
@@ -235,11 +246,115 @@ def test_two_chromophore_baselines_evaluate_on_shared_v3_inputs(
     assert "simulated_hbr" in report["metrics"]
 
 
+def test_benchmark_v4_draws_shared_block_designs_by_run() -> None:
+    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 5))
+    assert BENCHMARK_V4.simulation is BROAD_MOTION
+    config = replace(BENCHMARK_V4, sampling_rate_hz=8)
+    run = MotionRun(171, 1, Path("motion.snirf"), Path("motion_events.tsv"))
+    designs = list(response_designs(run, (4, 1600), config))
+    assert len(designs) == len({tuple(design.onsets_sec) for design in designs}) == 3
+    for design in designs:
+        spacing = np.diff(design.onsets_sec)
+        assert (30 <= spacing).all() and (spacing <= 50).all()
+        assert design.onsets_sec[-1] + 20 <= 200
+        np.testing.assert_array_equal(design.regressors[1, 4:], design.regressors[0, :-4])
+        np.testing.assert_array_equal(design.amplitudes[1], -0.3 * design.amplitudes[0])
+        assert (design.amplitudes[0] >= 7.5e-5).all()
+        assert (design.amplitudes[0] <= 1.5e-4).all()
+    fewer_channels = list(response_designs(run, (2, 1600), config))
+    for first, second in zip(designs, fewer_channels, strict=True):
+        np.testing.assert_array_equal(first.onsets_sec, second.onsets_sec)
+        np.testing.assert_array_equal(first.regressors, second.regressors)
+        np.testing.assert_array_equal(first.amplitudes[:, :2], second.amplitudes)
+
+
+def test_benchmark_v4_scores_and_saves_injections_for_each_method(
+    benchmark_inputs: tuple[Version, int, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity, subject, _ = benchmark_inputs
+    zeros = replace(identity, name="none_v2_zeros")
+    paths = identity.preparation.paths
+    config = replace(BENCHMARK_V4, paths=paths, subjects=(subject,), sampling_rate_hz=8)
+    original_loader = evaluate_denoiser.load_motion_recording
+
+    def motion_free(
+        run: MotionRun, benchmark: BenchmarkConfig, preprocessing: PreprocessingConfig,
+    ) -> ChromophoreMotionRecording:
+        recording = original_loader(run, benchmark, preprocessing)
+        assert isinstance(recording, ChromophoreMotionRecording)
+        hbo = np.broadcast_to(1e-5 + 1e-6 * recording.time, recording.reference.shape)
+        hbr = -hbo / 4
+        return replace(
+            recording, reference=hbo, preprocessed=hbo,
+            reference_hbr=hbr, preprocessed_hbr=hbr,
+        )
+
+    class DenoiserSpy(Denoiser):
+        def __init__(self, zero: bool) -> None:
+            self.zero = zero
+            self.calls = 0
+
+        def denoise(
+            self, signals: np.ndarray, sampling_rate_hz: float,
+            *, signal_seconds: list[float] | None = None,
+        ) -> np.ndarray:
+            pytest.fail("v4 should use the run-level API.")
+
+        def denoise_run(
+            self, hbo: np.ndarray, hbr: np.ndarray, channel_labels: np.ndarray,
+            sampling_rate_hz: float, *, signal_seconds: list[float] | None = None,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            self.calls += 1
+            if self.zero:
+                return np.zeros_like(hbo), np.zeros_like(hbr)
+            return hbo, hbr
+
+    methods = {version.name: DenoiserSpy(version == zeros) for version in (identity, zeros)}
+    monkeypatch.setattr(evaluate_denoiser, "load_motion_recording", motion_free)
+    monkeypatch.setattr(type(identity), "load", lambda self, config: methods[self.name])
+    for version in (identity, zeros):
+        evaluate_denoiser.main(version, config)
+        assert methods[version.name].calls == 2 + 2 * (1 + 3)
+        report = json.loads((version.results_dir / "evaluation_benchmark_v4.json").read_text())
+        scores = report["metrics"]["semi_simulated"]
+        assert set(scores["per_dataset"]) == {ds007420.NAME, ds005929.NAME}
+        expected = pytest.approx(100, abs=5) if version == zeros else pytest.approx(0, abs=1e-10)
+        for group in (scores, *scores["per_dataset"].values()):
+            for key, value in group["output"].items():
+                assert group["uncorrected"][key] == pytest.approx(0, abs=1e-10)
+                assert value == expected
+
+    file_name = "denoised_motion_benchmark_v4.npz"
+    with (
+        np.load(identity.processed_dir / file_name) as a,
+        np.load(zeros.processed_dir / file_name) as b,
+    ):
+        for run in range(2):
+            for design in range(3):
+                prefix = f"run_{run}_injection_{design}"
+                for key in ("onsets_sec", "regressors", "amplitudes"):
+                    np.testing.assert_array_equal(a[f"{prefix}_{key}"], b[f"{prefix}_{key}"])
+                for index, suffix in enumerate(("", "_hbr")):
+                    added = a[f"{prefix}_amplitudes"][index, :, None] * (
+                        a[f"{prefix}_regressors"][index]
+                    )
+                    np.testing.assert_array_equal(
+                        a[f"{prefix}_denoised{suffix}"],
+                        a[f"run_{run}_preprocessed{suffix}"] + added,
+                    )
+    compare_evaluations.main(results_root=paths.results_root, benchmark=config.name)
+    table = (paths.results_root / "comparison_benchmark_v4.md").read_text()
+    assert "HbO brain response added" in table and "HbR brain response added" in table
+    assert "Semi-simulated real motion · ds005929" in table
+    assert "Semi-simulated real motion · ds007420" in table
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     ([], "benchmark_v3"),
     (["--benchmark", "benchmark_v1"], "benchmark_v1"),
     (["--benchmark", "benchmark_v2"], "benchmark_v2"),
     (["--benchmark", "benchmark_v3"], "benchmark_v3"),
+    (["--benchmark", "benchmark_v4"], "benchmark_v4"),
 ])
 def test_evaluate_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, options: list[str], expected: str,
@@ -255,7 +370,7 @@ def test_evaluate_cli_selects_benchmark(
     assert calls == [("none_v1_uncorrected", expected)]
 
 
-@pytest.mark.parametrize("name", [None, "benchmark_v1", "benchmark_v2", "benchmark_v3"])
+@pytest.mark.parametrize("name", [None, *BENCHMARKS])
 def test_compare_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, name: str | None,
 ) -> None:

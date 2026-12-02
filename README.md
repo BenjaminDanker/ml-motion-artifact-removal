@@ -48,6 +48,8 @@ significant change from the previous version.
 | `unet_v11_tddr-first-long` | `unet_v5_tddr-first` trained with the `unet_v9_long-cosine` schedule |
 | `unet_v12_gated` | The `unet_v9_long-cosine` checkpoint with low-pass filtering and motion gating |
 | `unet_v13_hbo-hbr-gated` | The `unet_v10_hbo-hbr-long` checkpoint with low-pass filtering and motion gating |
+| `unet_v14_hbo-hbr-broad` | `unet_v10_hbo-hbr-long` trained with the broader two-wavelength motion simulation |
+| `unet_v15_hbo-hbr-broad-gated` | The `unet_v14_hbo-hbr-broad` checkpoint with low-pass filtering and motion gating |
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
@@ -68,8 +70,8 @@ symlink. Keep the BIDS subject directories and event sidecars together.
 | Dataset directory | Inputs | Used for |
 | --- | --- | --- |
 | `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and all benchmarks |
-| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and v2/v3 simulation |
-| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2/v3 |
+| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and v2–v4 simulation |
+| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2–v4 |
 
 ds007420 uses the first embedded stimulus as the rest block when present and
 the full run otherwise. ds006377 uses the interval between its first two
@@ -111,11 +113,11 @@ Use a full version name or an unambiguous prefix such as `lstm_v1`.
 that have their own training settings. It also accepts classical methods,
 the identity baseline, and `unet_v4_windowed`.
 `evaluate`, `compare`, and `all` default to `benchmark_v3`. Pass
-`--benchmark benchmark_v1` or `--benchmark benchmark_v2` to select an earlier
-benchmark. Learned versions
-need a checkpoint trained at the benchmark sampling rate from the current
-prepared split. `all` runs preparation and evaluation, with training in
-between for versions that fit their own weights. `compare` prints a Markdown
+`--benchmark benchmark_v4` for broader simulated motion and the semi-simulated
+response recovery test. `benchmark_v1` and `benchmark_v2` are also selectable.
+Learned versions need a checkpoint trained at the benchmark sampling rate
+from the current prepared split. `all` runs preparation and evaluation, with
+training in between for versions that fit their own weights. `compare` prints a Markdown
 table and writes `results/comparison_<benchmark>.md`.
 It discovers reports for the selected benchmark when no versions are given
 and requires matching benchmark inputs. It also reads existing
@@ -268,6 +270,13 @@ two-dataset training to 72,000 steps. The learning rate warms up linearly
 to `1e-3` at step 1,000, then decays by cosine to `1e-5` at step 72,000.
 Set `SequenceTrainingConfig.cosine_warmup_steps` to enable this schedule.
 
+`unet_v14_hbo-hbr-broad` keeps the 72,000-step schedule, two-chromophore
+architecture, and windowed inference of `unet_v10_hbo-hbr-long`. It sets
+`SequenceVersion.run_simulation` for both training and validation to
+`unet_v10`'s training simulation plus the wavelength pairs and OD ratio bounds
+of `BROAD_MOTION`. Each independently sampled single-channel crop gets its own
+simulation and wavelength draw.
+
 ### Low-pass filtering and motion gating
 
 The gated versions reuse trained checkpoints and set `output_low_pass_hz` to
@@ -295,7 +304,7 @@ passes. Correction stops when there are no usable motion samples for PCA.
 The corrected optical density is converted back to HbO and HbR.
 
 These baselines, both `*_v7_hbo-hbr` versions, and `mcunet_v1` require
-HbR. Evaluate them with `benchmark_v3`.
+HbR. Evaluate them with `benchmark_v3` or `benchmark_v4`.
 
 ## benchmark_v1
 
@@ -391,6 +400,36 @@ rate `n*λ / ((1−f)*n + f)` with the defaults. The denominator is the expected
 number of channels hit by each event. This preserves v2's mean rates
 of one spike per 30 seconds and one shift per 60 seconds on each channel.
 
+## benchmark_v4
+
+The simulated part uses the same resting runs and scores as v3 with the
+`BROAD_MOTION` preset. Set `RunSimulationConfig.artifact_wavelength_pairs` to
+draw one pair uniformly per simulated run for the artifact conversion. An
+empty tuple uses the recording's wavelengths. `artifact_wavelength_ratio_range`
+sets the log-uniform OD ratio bounds. The broad preset draws from 760/850 and
+690/830 nm and widens the bounds to 0.3–1.5. This spans ratios where the two
+chromophores move in opposite directions under the Prahl conversion. Backgrounds
+and HRFs are unchanged.
+
+V4 keeps the two real-motion measures and adds a semi-simulated test inspired
+by [Cooper et al. (2012)](https://doi.org/10.3389/fnins.2012.00147). Each real
+motion run gets three seeded designs with the first onset drawn in the first
+15 seconds and later onsets 30–50 seconds apart, independently of the movement
+annotations. The designs convolve 20-second blocks with the SPM canonical HRF
+and scale the isolated block response to unit peak. All channels share each
+design, with HbO amplitudes drawn from the upper half of the simulation range.
+HbR has −0.3 times the HbO amplitude and a 0.5-second delay.
+
+Each response is added to the preprocessed method input. The GLM fits the
+output with the corresponding design regressor, a constant, and linear drift
+after skipping the leading samples. Amplitude error is the coefficient RMSE
+divided by the mean true amplitude magnitude, in percent. The uncorrected score
+uses the shared real-motion reference with the same injection. Scores pool all
+channel and design fits within each dataset and across both datasets. The tables
+show HbO and HbR amplitude error where the method returns those chromophores.
+Activity already present in the recordings contributes to the recovered
+coefficients for every method.
+
 ## Outputs
 
 - `data/processed/hbo/<dataset-dir-name>-<preprocessing-id>.npz` contains
@@ -426,6 +465,10 @@ of one spike per 30 seconds and one shift per 60 seconds on each channel.
   `denoised_motion_benchmark_v2.npz` with motion predictions. V3 uses the
   corresponding `benchmark_v3` filenames and includes the HbR inputs and
   simulated targets, plus corrected HbR when the method provides it.
+  V4 adds the injected designs and their predictions to
+  `denoised_motion_benchmark_v4.npz` under `run_<N>_injection_<D>_*`.
+  The stored regressors and amplitudes reconstruct the injected signals on
+  the saved preprocessed inputs.
 - `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
   `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
   Fixed-pair preparation also saves `example_simulated_run.png`. Versions that
