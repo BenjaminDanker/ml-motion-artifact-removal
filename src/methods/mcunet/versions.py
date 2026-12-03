@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from config import SequenceTrainingConfig
 from datasets import ds006377, ds007420
 from methods.sequence import ModelSettings, SequenceVersion
+from methods.unet.versions import DENSE_TRAINING, LONG_COSINE_TRAINING, dense_gated
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,14 +26,24 @@ class ChannelAttentionUNetVersion(SequenceVersion):
         return ChannelAttentionUNet, {"widths": self.widths}
 
 
+CHANNEL_ATTENTION = ChannelAttentionUNetVersion(
+    name="mcunet_v1_channel-attention",
+    family="mcunet",
+    training=SequenceTrainingConfig(num_steps=24000, batch_size=4),
+    background_datasets=(ds007420.NAME, ds006377.NAME),
+    input_mode="hbo-hbr",
+    channels_per_crop=16,
+    windowed_inference=True,
+)
+
+CHANNEL_ATTENTION_DENSE = replace(
+    CHANNEL_ATTENTION, name="mcunet_v2_channel-attention-dense",
+    training=replace(LONG_COSINE_TRAINING, batch_size=4),
+    run_simulation=replace(DENSE_TRAINING, shared_motion=True),
+)
+
 VERSIONS = (
-    ChannelAttentionUNetVersion(
-        name="mcunet_v1_channel-attention",
-        family="mcunet",
-        training=SequenceTrainingConfig(num_steps=24000, batch_size=4),
-        background_datasets=(ds007420.NAME, ds006377.NAME),
-        input_mode="hbo-hbr",
-        channels_per_crop=16,
-        windowed_inference=True,
-    ),
+    CHANNEL_ATTENTION,
+    CHANNEL_ATTENTION_DENSE,
+    dense_gated(CHANNEL_ATTENTION_DENSE, "mcunet_v3_channel-attention-dense-gated"),
 )

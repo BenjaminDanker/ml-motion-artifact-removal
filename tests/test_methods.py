@@ -1,4 +1,7 @@
+import json
+from collections.abc import Callable
 from dataclasses import replace
+from hashlib import sha256
 
 import numpy as np
 import pytest
@@ -9,8 +12,10 @@ from config import (
     PreprocessingConfig,
     SequenceTrainingConfig,
 )
+from methods.base import Version
 from methods.registry import REGISTRY, VersionRegistry
 from methods.sequence import SequenceVersion
+from pipelines.reporting import write_report
 from simulation.run import BROAD_MOTION, RunSimulationConfig
 
 
@@ -44,7 +49,17 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "unet_v15_hbo-hbr-broad-gated": False,
         "unet_v16_hbo-hbr-dense": True,
         "unet_v17_hbo-hbr-dense-gated": False,
+        "unet_v18_hbo-hbr-dense-transformer": True,
+        "unet_v19_hbo-hbr-dense-transformer-gated": False,
         "mcunet_v1_channel-attention": True,
+        "mcunet_v2_channel-attention-dense": True,
+        "mcunet_v3_channel-attention-dense-gated": False,
+        "transformer_v1_patch-encoder": True,
+        "transformer_v2_patch-encoder-gated": False,
+        "transformer_v3_gpt2-frozen": True,
+        "transformer_v4_gpt2-frozen-gated": False,
+        "transformer_v5_roberta-frozen": True,
+        "transformer_v6_roberta-frozen-gated": False,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
         "wavelet_v1_cedalion": False,
@@ -52,6 +67,10 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "cbsi_v1_correlation": False,
         "pca_v1_tpca": False,
     }
+    assert tuple(dict.fromkeys(version.family for version in versions)) == (
+        "lstm", "unet", "mcunet", "transformer", "tddr", "splinesg",
+        "wavelet", "cbsi", "pca", "none",
+    )
     assert len({version.preparation for version in versions}) == 1
     assert all(version.preparation.preprocessing.apply_splinesg for version in versions)
     legacy = REGISTRY.lookup("lstm_v1")
@@ -75,11 +94,17 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
     enabled = {
         "lstm_v10_gated", "unet_v12_gated", "unet_v13_hbo-hbr-gated",
         "unet_v15_hbo-hbr-broad-gated", "unet_v17_hbo-hbr-dense-gated",
+        "unet_v19_hbo-hbr-dense-transformer-gated",
+        "mcunet_v3_channel-attention-dense-gated",
+        "transformer_v2_patch-encoder-gated", "transformer_v4_gpt2-frozen-gated",
+        "transformer_v6_roberta-frozen-gated",
     }
-    for version in REGISTRY.versions():
-        if isinstance(version, SequenceVersion) and version.name not in enabled:
-            assert version.output_low_pass_hz is None
-            assert version.motion_gate is None
+    assert {
+        version.name: (version.output_low_pass_hz, version.motion_gate)
+        for version in REGISTRY.versions()
+        if isinstance(version, SequenceVersion)
+        and (version.output_low_pass_hz is not None or version.motion_gate is not None)
+    } == dict.fromkeys(enabled, (0.5, 1.0))
 
 
 def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
@@ -93,6 +118,7 @@ def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
     assert broad == replace(original, name=broad.name, run_simulation=broad_training)
     dense = REGISTRY.lookup("unet_v16")
     dense_training = replace(broad_training, artifact_rate_scale_range=(0.5, 5.0))
+    shared_training = replace(dense_training, shared_motion=True)
     assert dense == replace(broad, name=dense.name, run_simulation=dense_training)
     assert {
         version.name: version.run_simulation
@@ -103,7 +129,55 @@ def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
         "unet_v15_hbo-hbr-broad-gated": broad_training,
         "unet_v16_hbo-hbr-dense": dense_training,
         "unet_v17_hbo-hbr-dense-gated": dense_training,
+        "unet_v18_hbo-hbr-dense-transformer": dense_training,
+        "unet_v19_hbo-hbr-dense-transformer-gated": dense_training,
+        "mcunet_v2_channel-attention-dense": shared_training,
+        "mcunet_v3_channel-attention-dense-gated": shared_training,
+        "transformer_v1_patch-encoder": dense_training,
+        "transformer_v2_patch-encoder-gated": dense_training,
+        "transformer_v3_gpt2-frozen": dense_training,
+        "transformer_v4_gpt2-frozen-gated": dense_training,
+        "transformer_v5_roberta-frozen": dense_training,
+        "transformer_v6_roberta-frozen-gated": dense_training,
     }
+
+
+@pytest.mark.parametrize(("name", "learning_rate", "batch_size", "channels"), [
+    ("unet_v18", 1e-3, 64, None),
+    ("mcunet_v2", 1e-3, 4, 16),
+    ("transformer_v1", 5e-4, 64, None),
+    ("transformer_v3", 1e-4, 64, None),
+    ("transformer_v5", 1e-4, 64, None),
+])
+def test_new_attention_versions_use_the_dense_training_recipe(
+    name: str, learning_rate: float, batch_size: int, channels: int | None,
+) -> None:
+    dense, version = REGISTRY.lookup("unet_v16"), REGISTRY.lookup(name)
+    assert version.training == replace(
+        dense.training, learning_rate=learning_rate, batch_size=batch_size,
+    )
+    assert version.background_datasets == dense.background_datasets
+    assert version.input_mode == dense.input_mode
+    assert version.windowed_inference == dense.windowed_inference
+    assert version.channels_per_crop == channels
+
+
+def test_unet_v1_through_v17_settings_fingerprint(
+    version_at: Callable[[str], Version],
+) -> None:
+    snapshot = {}
+    for number in range(1, 18):
+        version = version_at(f"unet_v{number}")
+        assert isinstance(version, SequenceVersion)
+        write_report(version, "settings", {})
+        report = json.loads((version.results_dir / "settings.json").read_text())
+        settings = report["settings"]
+        settings["preparation"].pop("paths")
+        factory, model_settings = version.model_spec()
+        snapshot[version.name] = [settings, [factory.__name__, model_settings]]
+    fingerprint = sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+    expected = "f4de6ad838f4edb85699e4f0c5d20d90000b8389f7245955b3657018a8dd286b"
+    assert fingerprint == expected
 
 
 @pytest.mark.parametrize(("old", "new"), [("lstm_v2", "lstm_v3"), ("unet_v1", "unet_v2")])

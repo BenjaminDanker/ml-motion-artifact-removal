@@ -20,18 +20,38 @@ def transformer_encoder(width: int) -> nn.TransformerEncoder:
 class TemporalAttentionUNet(ResidualUNet):
     """Attend along the downsampled time axis with sinusoidal positions."""
 
-    def __init__(self, widths: tuple[int, ...] = (32, 64, 128, 256)) -> None:
-        super().__init__(widths)
+    def __init__(
+        self,
+        widths: tuple[int, ...] = (32, 64, 128, 256),
+        input_channels: int = 1,
+        output_channels: int = 1,
+    ) -> None:
+        super().__init__(widths, input_channels, output_channels)
+        self.input_channels = input_channels
         self.transformer = transformer_encoder(widths[-1])
+
+    def forward(
+        self, inputs: torch.Tensor, *, return_artifact: bool = False
+    ) -> torch.Tensor:
+        if inputs.ndim == 2 and self.input_channels > 1:
+            return super().forward(inputs[None], return_artifact=return_artifact)[0]
+        return super().forward(inputs, return_artifact=return_artifact)
 
     def attend(self, features: torch.Tensor) -> torch.Tensor:
         _, width, steps = features.shape
-        positions = torch.arange(steps, device=features.device, dtype=torch.float32)
-        frequencies = torch.exp(
-            torch.arange(0, width, 2, device=features.device, dtype=torch.float32)
-            * (-log(10000) / width)
-        )
-        angles = positions[:, None] * frequencies
-        encoding = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)
-        tokens = features.transpose(1, 2) + encoding.to(features.dtype)
+        tokens = features.transpose(1, 2) + sinusoidal_positions(steps, width, features)
         return self.transformer(tokens).transpose(1, 2)
+
+
+def sinusoidal_positions(
+    steps: int, width: int, reference: torch.Tensor,
+) -> torch.Tensor:
+    """Compute sinusoidal position embeddings for any sequence length."""
+    positions = torch.arange(steps, device=reference.device, dtype=torch.float32)
+    frequencies = torch.exp(
+        torch.arange(0, width, 2, device=reference.device, dtype=torch.float32)
+        * (-log(10000) / width)
+    )
+    angles = positions[:, None] * frequencies
+    encoding = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)
+    return encoding.to(reference.dtype)

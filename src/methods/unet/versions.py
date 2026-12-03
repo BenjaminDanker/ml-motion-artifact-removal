@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from config import ArtifactBankConfig, SequenceTrainingConfig
 from datasets import ds006377, ds007420
@@ -43,9 +43,13 @@ TWO_DATASETS = UNetVersion(
     background_datasets=(ds007420.NAME, ds006377.NAME),
 )
 
+LONG_COSINE_TRAINING = SequenceTrainingConfig(
+    num_steps=72000, cosine_warmup_steps=1000,
+)
+
 LONG_COSINE = replace(
     TWO_DATASETS, name="unet_v9_long-cosine", windowed_inference=True,
-    training=SequenceTrainingConfig(num_steps=72000, cosine_warmup_steps=1000),
+    training=LONG_COSINE_TRAINING,
 )
 
 HBO_HBR_LONG = replace(
@@ -75,6 +79,21 @@ DENSE_TRAINING = replace(BROAD_TRAINING, artifact_rate_scale_range=(0.5, 5.0))
 HBO_HBR_DENSE = replace(
     HBO_HBR_BROAD, name="unet_v16_hbo-hbr-dense", run_simulation=DENSE_TRAINING,
 )
+
+HBO_HBR_DENSE_TRANSFORMER = replace(
+    HBO_HBR_DENSE, name="unet_v18_hbo-hbr-dense-transformer", temporal_attention=True,
+)
+
+SequenceVersionT = TypeVar("SequenceVersionT", bound=SequenceVersion)
+
+
+def dense_gated(version: SequenceVersionT, name: str) -> SequenceVersionT:
+    """Reuse a dense model checkpoint with the v17 post-processing settings."""
+    return replace(
+        version, name=name, training=None, checkpoint_source=version.name,
+        output_low_pass_hz=HBO_HBR_BROAD_GATED.output_low_pass_hz,
+        motion_gate=HBO_HBR_BROAD_GATED.motion_gate,
+    )
 
 
 VERSIONS = (
@@ -128,10 +147,9 @@ VERSIONS = (
     HBO_HBR_BROAD,
     HBO_HBR_BROAD_GATED,
     HBO_HBR_DENSE,
-    replace(
-        HBO_HBR_DENSE, name="unet_v17_hbo-hbr-dense-gated", training=None,
-        checkpoint_source=HBO_HBR_DENSE.name,
-        output_low_pass_hz=HBO_HBR_BROAD_GATED.output_low_pass_hz,
-        motion_gate=HBO_HBR_BROAD_GATED.motion_gate,
+    dense_gated(HBO_HBR_DENSE, "unet_v17_hbo-hbr-dense-gated"),
+    HBO_HBR_DENSE_TRANSFORMER,
+    dense_gated(
+        HBO_HBR_DENSE_TRANSFORMER, "unet_v19_hbo-hbr-dense-transformer-gated",
     ),
 )

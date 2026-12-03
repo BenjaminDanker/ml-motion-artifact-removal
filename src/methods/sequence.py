@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from training.splits import PreparedSplit
 
 
-ModelSettings = dict[str, int | tuple[int, ...]]
+ModelSettings = dict[str, int | str | tuple[int, ...]]
 
 
 @dataclass(frozen=True)

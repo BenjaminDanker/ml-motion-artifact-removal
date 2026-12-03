@@ -11,6 +11,7 @@ from methods.none.versions import VERSIONS as NONE_VERSIONS
 from methods.pca.versions import VERSIONS as PCA_VERSIONS
 from methods.splinesg.versions import VERSIONS as SPLINESG_VERSIONS
 from methods.tddr.versions import VERSIONS as TDDR_VERSIONS
+from methods.transformer.versions import VERSIONS as TRANSFORMER_VERSIONS
 from methods.unet.versions import VERSIONS as UNET_VERSIONS
 from methods.wavelet.versions import VERSIONS as WAVELET_VERSIONS
 
@@ -66,6 +67,7 @@ REGISTRY = VersionRegistry(
         *LSTM_VERSIONS,
         *UNET_VERSIONS,
         *MCUNET_VERSIONS,
+        *TRANSFORMER_VERSIONS,
         *TDDR_VERSIONS,
         *SPLINESG_VERSIONS,
         *WAVELET_VERSIONS,

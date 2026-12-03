@@ -121,6 +121,16 @@ def test_run_filters_then_gates_each_chromophore_after_windowing(
     ("unet_v13_hbo-hbr-gated", "unet_v10_hbo-hbr-long", {"widths": (8, 16)}),
     ("unet_v15_hbo-hbr-broad-gated", "unet_v14_hbo-hbr-broad", {"widths": (8, 16)}),
     ("unet_v17_hbo-hbr-dense-gated", "unet_v16_hbo-hbr-dense", {"widths": (8, 16)}),
+    (
+        "unet_v19_hbo-hbr-dense-transformer-gated",
+        "unet_v18_hbo-hbr-dense-transformer",
+        {"widths": (8, 16)},
+    ),
+    (
+        "mcunet_v3_channel-attention-dense-gated", "mcunet_v2_channel-attention-dense",
+        {"widths": (8, 16)},
+    ),
+    ("transformer_v2_patch-encoder-gated", "transformer_v1_patch-encoder", {}),
     ("lstm_v10_gated", "lstm_v8_long-cosine", {"hidden_size": 4}),
 ])
 def test_gated_version_loads_its_source_checkpoint(
@@ -148,6 +158,7 @@ def test_gated_version_loads_its_source_checkpoint(
     loaded = version.load(replace(version.evaluation, device="cpu"))
     assert isinstance(loaded, LoadedSequenceDenoiser)
     assert loaded.input_mode == original.input_mode
+    assert loaded.channel_group == original.channels_per_crop
     window_length = 64 if original.windowed_inference else None
     assert loaded.window_length == window_length
     assert loaded.output_low_pass_hz == 0.5

@@ -2,7 +2,14 @@
 name = "motion-artifact-removal"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["cedalion==25.1.*", "numpy", "scipy", "torch==2.14.*", "matplotlib"]
+dependencies = [
+    "cedalion==25.1.*",
+    "numpy",
+    "scipy",
+    "torch==2.14.*",
+    "matplotlib",
+    "transformers>=5.17.0",
+]
 
 [dependency-groups]
 dev = ["pytest"]

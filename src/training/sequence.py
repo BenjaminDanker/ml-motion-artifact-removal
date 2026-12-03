@@ -208,9 +208,13 @@ def train(
     start = perf_counter()
     device = select_device(config.device)
     torch.manual_seed(config.random_seed)
-    model = model_factory(**model_settings).to(device)
+    model = model_factory(**model_settings)
+    load_pretrained = getattr(model, "load_pretrained", None)
+    if load_pretrained is not None:
+        load_pretrained()
+    model = model.to(device)
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        (parameter for parameter in model.parameters() if parameter.requires_grad),
         lr=config.learning_rate,
         weight_decay=config.weight_decay,
     )

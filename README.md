@@ -52,7 +52,17 @@ significant change from the previous version.
 | `unet_v15_hbo-hbr-broad-gated` | The `unet_v14_hbo-hbr-broad` checkpoint with low-pass filtering and motion gating |
 | `unet_v16_hbo-hbr-dense` | `unet_v14_hbo-hbr-broad` trained with a wider range of motion event rates |
 | `unet_v17_hbo-hbr-dense-gated` | The `unet_v16_hbo-hbr-dense` checkpoint with the same low-pass filtering and motion gating as v15 |
+| `unet_v18_hbo-hbr-dense-transformer` | The dense HbO + HbR U-Net with temporal attention at the bottleneck |
+| `unet_v19_hbo-hbr-dense-transformer-gated` | The v18 checkpoint with low-pass filtering and motion gating |
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
+| `mcunet_v2_channel-attention-dense` | The channel-attention U-Net with dense shared motion and the 72,000-step schedule |
+| `mcunet_v3_channel-attention-dense-gated` | The mcunet v2 checkpoint with low-pass filtering and motion gating |
+| `transformer_v1_patch-encoder` | A bidirectional encoder trained from scratch on overlapping time patches |
+| `transformer_v2_patch-encoder-gated` | The transformer v1 checkpoint with low-pass filtering and motion gating |
+| `transformer_v3_gpt2-frozen` | The first six layers of text-pretrained GPT-2 small with causal attention and frozen attention and feed-forward weights |
+| `transformer_v4_gpt2-frozen-gated` | The transformer v3 checkpoint with low-pass filtering and motion gating |
+| `transformer_v5_roberta-frozen` | The first six layers of text-pretrained RoBERTa-base with bidirectional attention and frozen attention and feed-forward weights |
+| `transformer_v6_roberta-frozen-gated` | The transformer v5 checkpoint with low-pass filtering and motion gating |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
 | `splinesg_v1_cedalion` | Cedalion's spline interpolation and Savitzky–Golay filter |
@@ -288,6 +298,34 @@ events. At five times the default rate, spikes occur every 6 seconds on
 average and shifts every 12 seconds. The default `(1.0, 1.0)` skips the draw
 and keeps the original event rates. `unet_v17_hbo-hbr-dense-gated` reuses the
 v16 checkpoint with v15's 0.5 Hz low-pass filter and 1.0 motion gate.
+
+### Transformer versions
+
+`unet_v18`, `mcunet_v2`, and the patch transformers use the `unet_v16` recipe
+with HbO and HbR, dense motion, both background datasets, 512-sample crops,
+and windowed inference. They train for 72,000 steps with a 1,000-step warm-up
+and cosine decay. `unet_v18` attends across time at the U-Net bottleneck.
+`mcunet_v2` attends across channels and trains on batches of four groups of
+16 channels with shared motion. Each trained version has a gated twin that
+reuses its checkpoint with the v17 filter and motion gate.
+
+The patch models embed overlapping 16-sample patches every eight samples.
+A transposed convolution reconstructs the HbO and HbR artifacts at the
+original length. `transformer_v1` trains a six-layer bidirectional encoder
+from scratch with sinusoidal positions and a peak learning rate of `5e-4`.
+
+Following the GPT-2 transfer setup in *One Fits All* (Zhou et al.,
+NeurIPS 2023), `transformer_v3` feeds patch embeddings into text-pretrained
+GPT-2 small to test whether its learned attention and feed-forward weights
+transfer to artifact removal. `transformer_v5` tests the same idea with
+RoBERTa-base. Both use the first six layers, freeze attention and feed-forward
+weights, and train the patch embedding, reconstruction head, layer norms, and
+learned position embeddings at a peak learning rate of `1e-4`. GPT-2 keeps
+causal attention and RoBERTa uses bidirectional attention without a pooler.
+
+Only training initialization loads the Hugging Face weights. Evaluation and
+inference restore the trained checkpoint. Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`
+if a stale Hugging Face token interferes with accessing public models.
 
 ### Low-pass filtering and motion gating
 
