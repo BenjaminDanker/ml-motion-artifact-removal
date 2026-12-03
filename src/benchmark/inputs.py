@@ -11,6 +11,7 @@ from benchmark.settings import (
     BenchmarkConfig,
     BenchmarkV3Config,
     BenchmarkV4Config,
+    BenchmarkV5Config,
     benchmark_settings,
 )
 from datasets import ds007420
@@ -22,6 +23,12 @@ from datasets.bids import file_manifest
 _V3_CODE_DIGEST_ALIASES = {
     "16b6da672fbed29ac80c211cd658e9194d0a0222feef5e77e9180a2dfc120ac2":
         "4418624b8ed80db04ae6410bc303090405c973b08cede5fec6febce30f21f04b",
+}
+
+# Sharing the design and GLM with v5 preserves v4's existing inputs and fits.
+_V4_CODE_DIGEST_ALIASES = {
+    "5fa3646314bbc701a181b66bbd3a1fe79335928eb4adb2d6058ceb404e5ffe5d":
+        "e4f92a9a2f911cabdf93e299aeaaa25c72434252e11e64385a68b2a950409bbd",
 }
 
 # The density opt-in leaves all default inputs bitwise identical.
@@ -53,7 +60,13 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
             digest.update((source / name).read_bytes())
     if isinstance(config, BenchmarkV4Config):
         digest.update(Path(__file__).with_name("semi_simulated.py").read_bytes())
+    if isinstance(config, BenchmarkV5Config):
+        digest.update(Path(__file__).with_name("detection.py").read_bytes())
     code_id = digest.hexdigest()
+    if isinstance(config, BenchmarkV4Config) and not isinstance(
+        config, BenchmarkV5Config
+    ):
+        code_id = _V4_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if config.simulation.artifact_rate_scale_range == (1.0, 1.0):
         code_id = _DENSITY_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if (

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from benchmark.motion import ChromophoreMotionRecording, MotionRun
-from benchmark.settings import BenchmarkV4Config
+from benchmark.settings import BenchmarkV4Config, BenchmarkV5Config
 from simulation.hrf import spm_response
 
 
@@ -32,6 +32,20 @@ def response_designs(
     run: MotionRun, shape: tuple[int, int], config: BenchmarkV4Config,
 ) -> Iterator[ResponseDesign]:
     """Draw three seeded designs on the run's sample grid."""
+    return _response_designs(run, shape, config, detection=False)
+
+
+def detection_designs(
+    run: MotionRun, shape: tuple[int, int], config: BenchmarkV5Config,
+) -> Iterator[ResponseDesign]:
+    """Draw three weaker designs from a separate seed stream."""
+    return _response_designs(run, shape, config, detection=True)
+
+
+def _response_designs(
+    run: MotionRun, shape: tuple[int, int], config: BenchmarkV4Config,
+    *, detection: bool,
+) -> Iterator[ResponseDesign]:
     channels, samples = shape
     rate = config.sampling_rate_hz
     block_samples = round(20 * rate)
@@ -49,9 +63,11 @@ def response_designs(
     low, high = config.simulation.hrf_amplitude_range_m_mm
     if not 0 <= low <= high < np.inf or high == 0:
         raise ValueError("Injected amplitudes must be finite and positive.")
+    amplitude_range = (high / 4, high / 2) if detection else ((low + high) / 2, high)
+    # Place detection draws in a branch beyond the three v4 children.
     seed = np.random.SeedSequence([
         config.random_seed, int(run.dataset[2:]), run.subject, run.run,
-    ])
+    ], spawn_key=(3,) if detection else ())
     for child in seed.spawn(3):
         rng = np.random.default_rng(child)
         onsets = [rng.uniform(0, min(15, last_onset))]
@@ -65,11 +81,27 @@ def response_designs(
             blocks[start : start + block_samples] = 1
         hbo = np.convolve(blocks, kernel)[:samples]
         hbr = np.interp(indices - 0.5 * rate, indices, hbo, left=0)
-        amplitudes = rng.uniform((low + high) / 2, high, size=channels)
+        amplitudes = rng.uniform(*amplitude_range, size=channels)
         yield ResponseDesign(
             np.asarray(onsets), np.stack((hbo, hbr)),
             np.stack((amplitudes, -0.3 * amplitudes)),
         )
+
+
+def response_glm(regressor: np.ndarray) -> np.ndarray:
+    """Build the response, intercept, and linear drift design matrix."""
+    drift = np.linspace(-1, 1, regressor.size)
+    return np.column_stack((regressor, np.ones_like(drift), drift))
+
+
+def fit_response_glm(
+    design: np.ndarray, signals: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit channel rows and return coefficients and residual sums of squares."""
+    betas, residuals, rank, _ = np.linalg.lstsq(design, signals.T, rcond=None)
+    if rank != design.shape[1]:
+        raise ValueError("The injected response GLM is rank deficient.")
+    return betas, residuals
 
 
 def amplitude_samples(
@@ -85,16 +117,13 @@ def amplitude_samples(
         result.design.regressors, result.design.amplitudes, strict=True,
     ):
         regressor = regressor[start:]
-        drift = np.linspace(-1, 1, regressor.size)
-        design = np.column_stack((regressor, np.ones_like(drift), drift))
+        design = response_glm(regressor)
         uncorrected = reference[:, start:] + true[:, None] * regressor
         signals = (
             uncorrected if output is None
             else np.concatenate((uncorrected, output[:, start:]))
         )
-        betas, _, rank, _ = np.linalg.lstsq(design, signals.T, rcond=None)
-        if rank != design.shape[1]:
-            raise ValueError("The injected response GLM is rank deficient.")
+        betas, _ = fit_response_glm(design, signals)
         channels = true.size
         scores["uncorrected"][chromophore] = np.column_stack((
             betas[0, :channels] - true, np.abs(true),

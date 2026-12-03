@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4
+from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5
 from config import RESULTS_DIR
 
 MetricColumn = tuple[str, str, str, str]
@@ -50,6 +50,26 @@ _RESPONSE_COLUMNS: tuple[MetricColumn, ...] = (
         "semi_simulated", "hbr_amplitude_error_percent", ".2f",
         "HbR brain response added to real motion recordings "
         "(amplitude error, % of true, lower is better)",
+    ),
+)
+_DETECTION_COLUMNS: tuple[MetricColumn, ...] = (
+    (
+        "detection", "hbo_auc", ".3f",
+        "HbO response detection in real motion, ROC AUC "
+        "(0.5 = chance, 1 = perfect, higher is better)",
+    ),
+    (
+        "detection", "hbo_tpr_at_5pct_fpr", ".3f",
+        "HbO responses detected at 5% false alarms (fraction, higher is better)",
+    ),
+    (
+        "detection", "hbr_auc", ".3f",
+        "HbR response detection in real motion, ROC AUC "
+        "(0.5 = chance, 1 = perfect, higher is better)",
+    ),
+    (
+        "detection", "hbr_tpr_at_5pct_fpr", ".3f",
+        "HbR responses detected at 5% false alarms (fraction, higher is better)",
     ),
 )
 
@@ -139,9 +159,12 @@ def main(
 
     sections = (("simulated", "Simulated"), ("real_motion", "Real motion"))
     all_columns = _COLUMNS
-    if benchmark == BENCHMARK_V4.name:
+    if benchmark in (BENCHMARK_V4.name, BENCHMARK_V5.name):
         sections += (("semi_simulated", "Semi-simulated real motion"),)
         all_columns += _RESPONSE_COLUMNS
+    if benchmark == BENCHMARK_V5.name:
+        sections += (("detection", "Response detection in real motion"),)
+        all_columns += _DETECTION_COLUMNS
     lines = [f"# Comparison on {benchmark}", "", *_table(reports, all_columns)]
     for part, title in sections:
         columns = tuple(column for column in all_columns if column[0] == part)

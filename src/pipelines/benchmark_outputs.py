@@ -60,6 +60,14 @@ def save_outputs(
             if injection.denoised_hbr is not None:
                 hbr_key = f"{prefix}_denoised_hbr"
                 motion_arrays[hbr_key] = injection.denoised_hbr
+        for number, statistics in enumerate(result.detection):
+            prefix = f"run_{index}_detection_{number}"
+            for label, chromophores in statistics.items():
+                for chromophore, (positive, negative) in chromophores.items():
+                    if positive.size:
+                        key = f"{prefix}_{label}_{chromophore}"
+                        motion_arrays[f"{key}_positive_t_statistics"] = positive
+                        motion_arrays[f"{key}_negative_t_statistics"] = negative
     np.savez_compressed(
         motion_file,
         benchmark=config.name,

@@ -1,6 +1,6 @@
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,15 +10,18 @@ import pytest
 
 import main as cli
 from benchmark import simulated
+from benchmark.detection import detection_scores
 from benchmark.motion import ChromophoreMotionRecording, MotionRun
-from benchmark.semi_simulated import response_designs
+from benchmark.semi_simulated import ResponseDesign, response_designs
 from benchmark.settings import (
     BENCHMARK_V1,
     BENCHMARK_V2,
     BENCHMARK_V3,
     BENCHMARK_V4,
+    BENCHMARK_V5,
     BENCHMARKS,
     BenchmarkConfig,
+    BenchmarkV5Config,
 )
 from config import PreprocessingConfig
 from datasets import ds005929, ds006377, ds007420
@@ -247,7 +250,7 @@ def test_two_chromophore_baselines_evaluate_on_shared_v3_inputs(
 
 
 def test_benchmark_v4_draws_shared_block_designs_by_run() -> None:
-    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 5))
+    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 6))
     assert BENCHMARK_V4.simulation is BROAD_MOTION
     config = replace(BENCHMARK_V4, sampling_rate_hz=8)
     run = MotionRun(171, 1, Path("motion.snirf"), Path("motion_events.tsv"))
@@ -349,12 +352,120 @@ def test_benchmark_v4_scores_and_saves_injections_for_each_method(
     assert "Semi-simulated real motion · ds007420" in table
 
 
+@pytest.mark.parametrize("inject", [True, False])
+def test_benchmark_v5_detects_injected_responses(
+    benchmark_inputs: tuple[Version, int, Path], monkeypatch: pytest.MonkeyPatch,
+    inject: bool,
+) -> None:
+    version, subject, _ = benchmark_inputs
+    paths = version.preparation.paths
+    config = replace(BENCHMARK_V5, paths=paths, subjects=(subject,), sampling_rate_hz=8)
+    original_loader = evaluate_denoiser.load_motion_recording
+
+    def weak_background(
+        run: MotionRun, benchmark: BenchmarkConfig, preprocessing: PreprocessingConfig,
+    ) -> ChromophoreMotionRecording:
+        recording = original_loader(run, benchmark, preprocessing)
+        assert isinstance(recording, ChromophoreMotionRecording)
+        rng = np.random.default_rng(int(run.dataset[2:]))
+        hbo, hbr = rng.normal(0, 1e-6, size=(2, *recording.reference.shape))
+        return replace(
+            recording, reference=hbo, preprocessed=hbo,
+            reference_hbr=hbr, preprocessed_hbr=hbr,
+        )
+
+    calls = []
+
+    class Identity(Denoiser):
+        def denoise(
+            self, signals: np.ndarray, sampling_rate_hz: float,
+            *, signal_seconds: list[float] | None = None,
+        ) -> np.ndarray:
+            pytest.fail("v5 should use the run-level API.")
+
+        def denoise_run(
+            self, hbo: np.ndarray, hbr: np.ndarray, channel_labels: np.ndarray,
+            sampling_rate_hz: float, *, signal_seconds: list[float] | None = None,
+        ) -> tuple[np.ndarray, np.ndarray | None]:
+            calls.append(hbo.shape)
+            return hbo, hbr if inject else None
+
+    monkeypatch.setattr(evaluate_denoiser, "load_motion_recording", weak_background)
+    monkeypatch.setattr(type(version), "load", lambda self, config: Identity())
+    if inject:
+        v4 = replace(BENCHMARK_V4, paths=paths, subjects=(subject,), sampling_rate_hz=8)
+        evaluate_denoiser.main(version, v4)
+        v4_file = version.results_dir / "evaluation_benchmark_v4.json"
+        v4_metrics = json.loads(v4_file.read_text())["metrics"]
+        v4_calls = calls.copy()
+        calls.clear()
+    else:
+        draw_designs = evaluate_denoiser.detection_designs
+
+        def zero_amplitudes(
+            run: MotionRun, shape: tuple[int, int], benchmark: BenchmarkV5Config,
+        ) -> Iterator[ResponseDesign]:
+            for design in draw_designs(run, shape, benchmark):
+                yield replace(design, amplitudes=np.zeros_like(design.amplitudes))
+
+        monkeypatch.setattr(evaluate_denoiser, "detection_designs", zero_amplitudes)
+
+    evaluate_denoiser.main(version, config)
+    assert len(calls) == 2 + 2 * (1 + 3 + 3)
+    report_file = version.results_dir / "evaluation_benchmark_v5.json"
+    metrics = json.loads(report_file.read_text())["metrics"]
+    scores = metrics.pop("detection")
+    if inject:
+        assert calls[:len(v4_calls)] == v4_calls
+        assert metrics == v4_metrics
+    assert set(scores["per_dataset"]) == {ds007420.NAME, ds005929.NAME}
+    expected = 1 if inject else 0.5
+    path = version.processed_dir / "denoised_motion_benchmark_v5.npz"
+    with np.load(path) as output:
+        for chromophore in ("hbo", "hbr"):
+            for dataset, group in [(None, scores), *scores["per_dataset"].items()]:
+                for label in ("uncorrected", "output"):
+                    if label == "output" and chromophore == "hbr" and not inject:
+                        assert group[label]["hbr_auc"] is None
+                        assert group[label]["hbr_tpr_at_5pct_fpr"] is None
+                        missing = "run_0_detection_0_output_hbr_positive_t_statistics"
+                        assert missing not in output
+                        continue
+                    assert group[label][f"{chromophore}_auc"] == expected
+                    samples = [
+                        np.concatenate([
+                            output[f"run_{index}_detection_{design}_{label}_"
+                                   f"{chromophore}_{kind}_t_statistics"]
+                            for index, name in enumerate(output["datasets"])
+                            if dataset is None or dataset == name
+                            for design in range(3)
+                        ])
+                        for kind in ("positive", "negative")
+                    ]
+                    for key, value in detection_scores(*samples).items():
+                        assert group[label][f"{chromophore}_{key}"] == value
+
+    compare_evaluations.main(results_root=paths.results_root, benchmark=config.name)
+    table = (paths.results_root / "comparison_benchmark_v5.md").read_text()
+    first_header = table.splitlines()[2]
+    for dataset in scores["per_dataset"]:
+        assert f"Response detection in real motion · {dataset}" in table
+    assert first_header.index("HbR brain response added") < first_header.index(
+        "HbO response detection"
+    )
+    for chromophore in ("HbO", "HbR"):
+        auc_header = f"{chromophore} response detection in real motion, ROC AUC"
+        assert auc_header in first_header
+        assert f"{chromophore} responses detected at 5% false alarms" in first_header
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     ([], "benchmark_v3"),
     (["--benchmark", "benchmark_v1"], "benchmark_v1"),
     (["--benchmark", "benchmark_v2"], "benchmark_v2"),
     (["--benchmark", "benchmark_v3"], "benchmark_v3"),
     (["--benchmark", "benchmark_v4"], "benchmark_v4"),
+    (["--benchmark", "benchmark_v5"], "benchmark_v5"),
 ])
 def test_evaluate_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, options: list[str], expected: str,

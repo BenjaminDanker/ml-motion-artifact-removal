@@ -100,13 +100,19 @@ class BenchmarkV4Config(BenchmarkV3Config):
     simulation: RunSimulationConfig = BROAD_MOTION
 
 
+@dataclass(frozen=True)
+class BenchmarkV5Config(BenchmarkV4Config):
+    name: str = "benchmark_v5"
+
+
 BENCHMARK_V1 = BenchmarkConfig()
 BENCHMARK_V2 = BenchmarkV2Config()
 BENCHMARK_V3 = BenchmarkV3Config()
 BENCHMARK_V4 = BenchmarkV4Config()
+BENCHMARK_V5 = BenchmarkV5Config()
 BENCHMARKS = {
     config.name: config
-    for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BENCHMARK_V4)
+    for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5)
 }
 
 

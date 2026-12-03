@@ -116,7 +116,8 @@ that have their own training settings. It also accepts classical methods,
 the identity baseline, and `unet_v4_windowed`.
 `evaluate`, `compare`, and `all` default to `benchmark_v3`. Pass
 `--benchmark benchmark_v4` for broader simulated motion and the semi-simulated
-response recovery test. `benchmark_v1` and `benchmark_v2` are also selectable.
+response recovery test. `benchmark_v5` adds response detection in real motion.
+`benchmark_v1` and `benchmark_v2` are also selectable.
 Learned versions need a checkpoint trained at the benchmark sampling rate
 from the current prepared split. `all` runs preparation and evaluation, with
 training in between for versions that fit their own weights. `compare` prints a Markdown
@@ -315,7 +316,7 @@ passes. Correction stops when there are no usable motion samples for PCA.
 The corrected optical density is converted back to HbO and HbR.
 
 These baselines, both `*_v7_hbo-hbr` versions, and `mcunet_v1` require
-HbR. Evaluate them with `benchmark_v3` or `benchmark_v4`.
+HbR. Evaluate them with `benchmark_v3`, `benchmark_v4`, or `benchmark_v5`.
 
 ## benchmark_v1
 
@@ -441,6 +442,28 @@ show HbO and HbR amplitude error where the method returns those chromophores.
 Activity already present in the recordings contributes to the recovered
 coefficients for every method.
 
+## benchmark_v5
+
+V5 keeps the v4 tests and adds an ROC test on the same nine real-motion runs.
+Each run gets three additional designs from a separate seed stream, with the
+same block timing and HbR delay as v4. Every channel receives a response. The
+HbO amplitude is drawn uniformly from one quarter to one half of the upper
+simulation amplitude bound, and the HbR amplitude is −0.3 times the HbO amplitude.
+
+The positives are the runs with these responses added to the preprocessed
+input. The negatives reuse the method's output on the plain runs, fitted with
+the same three designs. The uncorrected scores use the shared reference with
+and without the additions. For both sets, the v4 GLM estimates a response
+t-statistic using ordinary least squares after the same leading samples are
+skipped. HbR uses the negative of the fitted t-statistic to score decreases
+and is reported for methods that return HbR.
+
+The ROC AUC measures how often positives rank above negatives, counting ties
+as half. AUC is 0.5 at chance and 1 with perfect separation. The second score
+is the fraction of positives above the 95th percentile of the negatives, the
+threshold for 5% false alarms. Higher is better for both scores. The comparison
+reports them for each dataset and after pooling all channel and design fits.
+
 ## Outputs
 
 - `data/processed/hbo/<dataset-dir-name>-<preprocessing-id>.npz` contains
@@ -480,6 +503,9 @@ coefficients for every method.
   `denoised_motion_benchmark_v4.npz` under `run_<N>_injection_<D>_*`.
   The stored regressors and amplitudes reconstruct the injected signals on
   the saved preprocessed inputs.
+  V5 also saves positive and negative detection t-statistics, signed so higher
+  values indicate a response, under `run_<N>_detection_<D>_*` in
+  `denoised_motion_benchmark_v5.npz`. The run and design indices are zero-based.
 - `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
   `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
   Fixed-pair preparation also saves `example_simulated_run.png`. Versions that

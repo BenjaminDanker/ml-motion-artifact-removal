@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from benchmark.detection import DetectionSamples, detection_scores
 from benchmark.motion import (
     ChromophoreMotionRecording,
     MotionRecording,
@@ -29,6 +30,7 @@ class MotionResult:
     denoised: np.ndarray
     denoised_hbr: np.ndarray | None = None
     injected: tuple[InjectedResult, ...] = ()
+    detection: tuple[DetectionSamples, ...] = ()
 
 
 def _grouped_metrics(
@@ -155,6 +157,31 @@ def semi_simulated_metrics(
         return metrics
 
     return _grouped_metrics(np.array(datasets), np.array(subjects), score)
+
+
+def detection_metrics(results: list[MotionResult]) -> dict[str, object]:
+    """Pool channel and design t-statistics by dataset and overall."""
+    by_dataset: dict[str, list[DetectionSamples]] = {}
+    for result in results:
+        by_dataset.setdefault(result.run.dataset, []).extend(result.detection)
+
+    def score(samples: list[DetectionSamples]) -> dict[str, dict[str, float | None]]:
+        metrics: dict[str, dict[str, float | None]] = {"uncorrected": {}, "output": {}}
+        for label, values in metrics.items():
+            for chromophore in ("hbo", "hbr"):
+                positive, negative = np.concatenate([
+                    design[label][chromophore] for design in samples
+                ], axis=1)
+                values.update({
+                    f"{chromophore}_{key}": value
+                    for key, value in detection_scores(positive, negative).items()
+                })
+        return metrics
+
+    return {
+        **score([design for samples in by_dataset.values() for design in samples]),
+        "per_dataset": {name: score(samples) for name, samples in by_dataset.items()},
+    }
 
 
 def simulated_group_metrics(
