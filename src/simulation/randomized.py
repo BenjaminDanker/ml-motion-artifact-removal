@@ -1,6 +1,7 @@
 """Randomized HRFs and motion artifacts for signal rows or training crops."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from typing import Self
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
@@ -20,6 +21,9 @@ class RandomizedSimulationConfig:
     spike_decay_range_sec: tuple[float, float] = (0.1, 1.5)
     shift_ramp_range_sec: tuple[float, float] = (0.25, 1.5)
     artifact_lowpass_probability: float = 1.0
+    artifact_rate_scale_range: tuple[float, float] = field(
+        default=(1.0, 1.0), kw_only=True
+    )
 
     def __post_init__(self) -> None:
         if not 0 <= self.hrf_free_fraction <= 1:
@@ -32,6 +36,24 @@ class RandomizedSimulationConfig:
             raise ValueError("Log-uniform artifact amplitudes must be positive.")
         if min(*self.spike_decay_range_sec, *self.shift_ramp_range_sec) <= 0:
             raise ValueError("Spike decays and shift ramps need positive durations.")
+        low, high = self.artifact_rate_scale_range
+        if not 0 < low <= high < np.inf:
+            raise ValueError(
+                "Artifact rate scale bounds must be finite, positive and ordered."
+            )
+
+    def _with_scaled_artifact_rates(self, rng: np.random.Generator) -> Self:
+        """Resolve one density scale for all motion in this simulation."""
+        bounds = self.artifact_rate_scale_range
+        if bounds == (1.0, 1.0):
+            return self
+        scale = float(np.exp(rng.uniform(*np.log(bounds))))
+        return replace(
+            self,
+            spikes_per_second=self.spikes_per_second * scale,
+            shifts_per_second=self.shifts_per_second * scale,
+            artifact_rate_scale_range=(1.0, 1.0),
+        )
 
 
 @dataclass(frozen=True)
@@ -138,6 +160,7 @@ def simulate_randomized(
     if not np.isfinite(sampling_rate_hz) or sampling_rate_hz <= 0:
         raise ValueError("The sampling rate must be finite and positive.")
 
+    config = config._with_scaled_artifact_rates(rng)
     rows, samples = background.shape
     time = np.arange(samples) / sampling_rate_hz
     amplitudes = rng.uniform(*config.hrf_amplitude_range_m_mm, size=rows)

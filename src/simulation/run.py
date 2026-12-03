@@ -127,6 +127,7 @@ def simulate_run(
 
     run_motion = config.shared_motion or config.chromophore_artifacts
     if run_motion or rate <= 1:
+        config = config._with_scaled_artifact_rates(rng)
         rows, samples = background_hbo.shape
         amplitudes = rng.uniform(*config.hrf_amplitude_range_m_mm, size=rows)
         amplitudes[rng.random(rows) < config.hrf_free_fraction] = 0

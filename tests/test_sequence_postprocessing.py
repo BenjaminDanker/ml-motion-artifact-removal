@@ -120,6 +120,7 @@ def test_run_filters_then_gates_each_chromophore_after_windowing(
     ("unet_v12_gated", "unet_v9_long-cosine", {"widths": (8, 16)}),
     ("unet_v13_hbo-hbr-gated", "unet_v10_hbo-hbr-long", {"widths": (8, 16)}),
     ("unet_v15_hbo-hbr-broad-gated", "unet_v14_hbo-hbr-broad", {"widths": (8, 16)}),
+    ("unet_v17_hbo-hbr-dense-gated", "unet_v16_hbo-hbr-dense", {"widths": (8, 16)}),
     ("lstm_v10_gated", "lstm_v8_long-cosine", {"hidden_size": 4}),
 ])
 def test_gated_version_loads_its_source_checkpoint(

@@ -24,6 +24,16 @@ _V3_CODE_DIGEST_ALIASES = {
         "4418624b8ed80db04ae6410bc303090405c973b08cede5fec6febce30f21f04b",
 }
 
+# The density opt-in leaves all default inputs bitwise identical.
+_DENSITY_CODE_DIGEST_ALIASES = {
+    "45393a06f8311beef7ca33a01d7dbd95b36d3a30fad0c692b879637c4086023f":
+        "7f18e31481c43c3a974cdf21bd35991699508e2f8cd4bd64d34e80898dcb7a6d",
+    "5fca5908cdbbb05f108840a432c7a0f1f4c64f9cb207dd65cba75be5b9f4600a":
+        "16b6da672fbed29ac80c211cd658e9194d0a0222feef5e77e9180a2dfc120ac2",
+    "e4f92a9a2f911cabdf93e299aeaaa25c72434252e11e64385a68b2a950409bbd":
+        "672bb7b056a2ea9dd887649bff703763114a899e22942a18ebea94055a5696da",
+}
+
 
 def _simulation_code_digest(config: BenchmarkConfig) -> str:
     """Change the fingerprint when the simulation code changes."""
@@ -43,10 +53,12 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
             digest.update((source / name).read_bytes())
     if isinstance(config, BenchmarkV4Config):
         digest.update(Path(__file__).with_name("semi_simulated.py").read_bytes())
-        return digest.hexdigest()
     code_id = digest.hexdigest()
+    if config.simulation.artifact_rate_scale_range == (1.0, 1.0):
+        code_id = _DENSITY_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if (
         isinstance(config, BenchmarkV3Config)
+        and not isinstance(config, BenchmarkV4Config)
         and not config.simulation.artifact_wavelength_pairs
     ):
         return _V3_CODE_DIGEST_ALIASES.get(code_id, code_id)

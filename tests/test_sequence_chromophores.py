@@ -1,5 +1,6 @@
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from methods.unet.versions import UNetVersion
 from simulation.run import RunSimulation, RunSimulationConfig
 from training import chromophores
 from training.background import RaggedBackground
-from training.crops import BalancedRunCropSampler
+from training.crops import BalancedCropSampler, BalancedRunCropSampler
 from training.schedules import warmup_cosine_rate
 from training.sequence import chromophore_mse
 from training.splits import SignalSplit
@@ -75,6 +76,30 @@ def test_broad_unet_uses_the_preset_on_training_and_validation_crops(
     with pytest.raises(FirstTrainingCrop):
         version.train(background, dict.fromkeys(version.background_datasets, split))
     assert crops == [1e-5, 1e-5, 0]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "draws"), [((1.0, 1.0), 0), ((0.5, 5.0), 3)],
+)
+def test_rate_scale_is_drawn_per_crop_even_at_matching_wavelengths(
+    bounds: tuple[float, float], draws: int,
+) -> None:
+    signals = np.zeros(192)
+    background = RaggedBackground(
+        signals, np.array([0, 192]), np.array([1]), np.array(["test"]), 8,
+        hbr=signals, wavelengths=np.array([[760, 850]]),
+    )
+    sampler = Mock(spec=BalancedCropSampler)
+    sampler.sample_indices.return_value = (
+        np.zeros(3, int), np.arange(192).reshape(3, 64),
+    )
+    config = RunSimulationConfig(
+        chromophore_artifacts=True, artifact_rate_scale_range=bounds,
+    )
+    rng = Mock(wraps=np.random.default_rng(3))
+    chromophores.chromophore_batch(background, sampler, 3, 1.0, config, rng)
+    assert rng.uniform.call_args_list.count(call(*np.log(bounds))) == draws
+    rng.spawn.assert_not_called()
 
 
 @pytest.mark.parametrize(

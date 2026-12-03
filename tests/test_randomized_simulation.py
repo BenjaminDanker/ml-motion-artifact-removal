@@ -9,6 +9,41 @@ from simulation.hrf import spm_response
 from simulation.randomized import RandomizedSimulationConfig, simulate_randomized
 
 
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        (0, 1), (-1, 1), (2, 1), (1, np.inf), (np.inf, np.inf),
+        (np.nan, 1), (1, np.nan),
+    ],
+)
+def test_artifact_rate_scale_bounds_must_be_positive_finite_and_ordered(
+    bounds: tuple[float, float],
+) -> None:
+    with pytest.raises(ValueError, match="Artifact rate scale bounds"):
+        RandomizedSimulationConfig(artifact_rate_scale_range=bounds)
+
+
+def test_default_artifact_rate_scale_preserves_seeded_simulation() -> None:
+    background = np.zeros((1, 480))
+    config = RandomizedSimulationConfig(
+        hrf_free_fraction=1, artifact_lowpass_probability=0,
+        artifact_amplitude_range_m_mm=(1, 1), spikes_per_second=0,
+        shift_ramp_range_sec=(0.5, 0.5),
+    )
+    rng = Mock(wraps=np.random.default_rng(42))
+    result = simulate_randomized(background, 8, rng, config)
+
+    # The original seeded simulation produces one positive shift at sample 468.
+    expected = np.clip((np.arange(480) - 468) / 4, 0, 1)
+    np.testing.assert_array_equal(result.clean_signals, background)
+    np.testing.assert_array_equal(result.noisy_signals[0], expected)
+    np.testing.assert_array_equal(
+        np.flatnonzero(result.artifact_event_mask[0]), np.arange(468, 473)
+    )
+    assert rng.random() == 0.12811363267554587
+    rng.spawn.assert_not_called()
+
+
 def test_seed_and_hrf_free_fraction() -> None:
     background = np.full((400, 240), 6e-5)
     config = replace(RandomizedSimulationConfig(), hrf_free_fraction=0.3)

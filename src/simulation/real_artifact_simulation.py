@@ -33,6 +33,7 @@ def simulate_with_artifact_bank(
     if bank.sampling_rate_hz != sampling_rate_hz:
         raise ValueError("The artifact bank sampling rate must match the crop rate.")
 
+    config = config._with_scaled_artifact_rates(rng)
     spikes = (1 - fraction) * config.spikes_per_second
     shifts = (1 - fraction) * config.shifts_per_second
     synthetic = replace(

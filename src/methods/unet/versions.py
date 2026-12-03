@@ -64,6 +64,18 @@ HBO_HBR_BROAD = replace(
     HBO_HBR_LONG, name="unet_v14_hbo-hbr-broad", run_simulation=BROAD_TRAINING,
 )
 
+HBO_HBR_BROAD_GATED = replace(
+    HBO_HBR_BROAD, name="unet_v15_hbo-hbr-broad-gated", training=None,
+    checkpoint_source=HBO_HBR_BROAD.name, output_low_pass_hz=0.5, motion_gate=1.0,
+)
+
+# Half to five times the default, up to one spike per 6 s and shift per 12 s.
+DENSE_TRAINING = replace(BROAD_TRAINING, artifact_rate_scale_range=(0.5, 5.0))
+
+HBO_HBR_DENSE = replace(
+    HBO_HBR_BROAD, name="unet_v16_hbo-hbr-dense", run_simulation=DENSE_TRAINING,
+)
+
 
 VERSIONS = (
     UNetVersion(name="unet_v1_residual-60s", family="unet", legacy_background=True),
@@ -114,9 +126,12 @@ VERSIONS = (
         checkpoint_source=HBO_HBR_LONG.name, output_low_pass_hz=0.5, motion_gate=1.0,
     ),
     HBO_HBR_BROAD,
+    HBO_HBR_BROAD_GATED,
+    HBO_HBR_DENSE,
     replace(
-        HBO_HBR_BROAD, name="unet_v15_hbo-hbr-broad-gated", training=None,
-        checkpoint_source=HBO_HBR_BROAD.name,
-        output_low_pass_hz=0.5, motion_gate=1.0,
+        HBO_HBR_DENSE, name="unet_v17_hbo-hbr-dense-gated", training=None,
+        checkpoint_source=HBO_HBR_DENSE.name,
+        output_low_pass_hz=HBO_HBR_BROAD_GATED.output_low_pass_hz,
+        motion_gate=HBO_HBR_BROAD_GATED.motion_gate,
     ),
 )

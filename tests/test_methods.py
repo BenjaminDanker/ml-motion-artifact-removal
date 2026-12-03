@@ -42,6 +42,8 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "unet_v13_hbo-hbr-gated": False,
         "unet_v14_hbo-hbr-broad": True,
         "unet_v15_hbo-hbr-broad-gated": False,
+        "unet_v16_hbo-hbr-dense": True,
+        "unet_v17_hbo-hbr-dense-gated": False,
         "mcunet_v1_channel-attention": True,
         "tddr_v1_cedalion": False,
         "splinesg_v1_cedalion": False,
@@ -72,7 +74,7 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
 def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
     enabled = {
         "lstm_v10_gated", "unet_v12_gated", "unet_v13_hbo-hbr-gated",
-        "unet_v15_hbo-hbr-broad-gated",
+        "unet_v15_hbo-hbr-broad-gated", "unet_v17_hbo-hbr-dense-gated",
     }
     for version in REGISTRY.versions():
         if isinstance(version, SequenceVersion) and version.name not in enabled:
@@ -80,7 +82,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
             assert version.motion_gate is None
 
 
-def test_only_new_hbo_hbr_unets_opt_in_to_broad_motion() -> None:
+def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
     original, broad = REGISTRY.lookup("unet_v10"), REGISTRY.lookup("unet_v14")
     broad_training = RunSimulationConfig(
         hbr_hrf=True, chromophore_artifacts=True,
@@ -89,6 +91,9 @@ def test_only_new_hbo_hbr_unets_opt_in_to_broad_motion() -> None:
         artifact_wavelength_ratio_range=BROAD_MOTION.artifact_wavelength_ratio_range,
     )
     assert broad == replace(original, name=broad.name, run_simulation=broad_training)
+    dense = REGISTRY.lookup("unet_v16")
+    dense_training = replace(broad_training, artifact_rate_scale_range=(0.5, 5.0))
+    assert dense == replace(broad, name=dense.name, run_simulation=dense_training)
     assert {
         version.name: version.run_simulation
         for version in REGISTRY.versions()
@@ -96,6 +101,8 @@ def test_only_new_hbo_hbr_unets_opt_in_to_broad_motion() -> None:
     } == {
         "unet_v14_hbo-hbr-broad": broad_training,
         "unet_v15_hbo-hbr-broad-gated": broad_training,
+        "unet_v16_hbo-hbr-dense": dense_training,
+        "unet_v17_hbo-hbr-dense-gated": dense_training,
     }
 
 

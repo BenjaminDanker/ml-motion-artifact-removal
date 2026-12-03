@@ -111,8 +111,10 @@ BENCHMARKS = {
 
 
 def benchmark_settings(config: BenchmarkConfig) -> dict[str, object]:
-    """Serialize settings while preserving the published v3 defaults."""
+    """Serialize settings while preserving published benchmark defaults."""
     settings = asdict(config)
+    if config.simulation.artifact_rate_scale_range == (1.0, 1.0):
+        settings["simulation"].pop("artifact_rate_scale_range")
     if (
         isinstance(config, BenchmarkV3Config)
         and not isinstance(config, BenchmarkV4Config)

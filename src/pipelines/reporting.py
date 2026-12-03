@@ -37,6 +37,9 @@ def write_report(version: Version, stage: str, report: dict[str, object]) -> Non
         ):
             if settings.get(key) == default:
                 settings.pop(key, None)
+        simulation = settings.get("run_simulation")
+        if simulation and simulation["artifact_rate_scale_range"] == (1.0, 1.0):
+            simulation.pop("artifact_rate_scale_range")
         training = settings["training"]
         if training is not None and training["cosine_warmup_steps"] is None:
             training.pop("cosine_warmup_steps")

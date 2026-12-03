@@ -25,7 +25,10 @@ def chromophore_batch(
     clean = np.empty_like(noisy)
     if isinstance(sampler, BalancedRunCropSampler):
         groups = [(index, pair[0]) for index, pair in enumerate(wavelengths)]
-    elif config.shared_motion or config.artifact_wavelength_pairs:
+    elif (
+        config.shared_motion or config.artifact_wavelength_pairs
+        or config.artifact_rate_scale_range != (1.0, 1.0)
+    ):
         # Each independently sampled crop is a separate simulation.
         groups = [
             (slice(index, index + 1), pair)

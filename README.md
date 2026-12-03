@@ -50,6 +50,8 @@ significant change from the previous version.
 | `unet_v13_hbo-hbr-gated` | The `unet_v10_hbo-hbr-long` checkpoint with low-pass filtering and motion gating |
 | `unet_v14_hbo-hbr-broad` | `unet_v10_hbo-hbr-long` trained with the broader two-wavelength motion simulation |
 | `unet_v15_hbo-hbr-broad-gated` | The `unet_v14_hbo-hbr-broad` checkpoint with low-pass filtering and motion gating |
+| `unet_v16_hbo-hbr-dense` | `unet_v14_hbo-hbr-broad` trained with a wider range of motion event rates |
+| `unet_v17_hbo-hbr-dense-gated` | The `unet_v16_hbo-hbr-dense` checkpoint with the same low-pass filtering and motion gating as v15 |
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `tddr_v1_cedalion` | Cedalion's Temporal Derivative Distribution Repair |
 | `wavelet_v1_cedalion` | Cedalion's wavelet correction (Molavi and Dumont 2012, IQR 1.5) |
@@ -276,6 +278,15 @@ architecture, and windowed inference of `unet_v10_hbo-hbr-long`. It sets
 `unet_v10`'s training simulation plus the wavelength pairs and OD ratio bounds
 of `BROAD_MOTION`. Each independently sampled single-channel crop gets its own
 simulation and wavelength draw.
+
+`unet_v16_hbo-hbr-dense` uses the same training settings as v14 and sets
+`RunSimulationConfig.artifact_rate_scale_range` to `(0.5, 5.0)`. Each
+simulated run or independent training or validation crop draws one log-uniform
+multiplier for the rates of spikes, shifts, and any shared or recorded motion
+events. At five times the default rate, spikes occur every 6 seconds on
+average and shifts every 12 seconds. The default `(1.0, 1.0)` skips the draw
+and keeps the original event rates. `unet_v17_hbo-hbr-dense-gated` reuses the
+v16 checkpoint with v15's 0.5 Hz low-pass filter and 1.0 motion gate.
 
 ### Low-pass filtering and motion gating
 

@@ -93,6 +93,24 @@ def test_bank_only_simulation_does_not_apply_the_synthetic_filter(
     assert rng.poisson.call_args_list == [call(0), call(0), call(1)]
 
 
+def test_bank_and_synthetic_events_use_one_log_uniform_rate_scale(
+    bank: ArtifactBank,
+) -> None:
+    config = RandomizedSimulationConfig(
+        hrf_free_fraction=1, artifact_rate_scale_range=(2, 8),
+    )
+    rng = Mock(wraps=np.random.default_rng(3))
+    rng.uniform.side_effect = [np.log(4), np.zeros(1)]
+    rng.poisson.return_value = 0
+    simulate_with_artifact_bank(np.zeros((1, 480)), 8, rng, config, bank=bank)
+
+    assert rng.uniform.call_args_list == [
+        call(np.log(2), np.log(8)),
+        call(*config.hrf_amplitude_range_m_mm, size=1),
+    ]
+    assert rng.poisson.call_args_list == [call(4), call(2), call(6)]
+
+
 @pytest.mark.parametrize("with_bank", [False, True])
 def test_without_bank_events_simulation_and_rng_are_bit_identical(
     bank: ArtifactBank, with_bank: bool,

@@ -79,6 +79,37 @@ def test_artifact_wavelength_pair_is_drawn_once_per_run(
     )
 
 
+@pytest.mark.parametrize("shared_motion", [False, True])
+def test_artifact_density_increases_spike_and_shift_counts(
+    shared_motion: bool,
+) -> None:
+    background = np.zeros((4, 480))
+    config = replace(
+        BROAD_MOTION, shared_motion=shared_motion,
+        artifact_lowpass_probability=0,
+    )
+    totals = []
+    for scale in (1, 5):
+        settings = replace(config, artifact_rate_scale_range=(scale, scale))
+        counts = []
+        for seed in range(40):
+            generator = np.random.default_rng(seed)
+            rng = Mock(wraps=generator)
+
+            def count_events(mean: float) -> int:
+                count = generator.poisson(mean)
+                counts.append(count)
+                return count
+
+            rng.poisson.side_effect = count_events
+            simulate_run(
+                background, 8, rng, settings, background_hbr=background,
+            )
+        totals.append(np.asarray(counts).reshape(40, 2, -1).sum(axis=(0, 2)))
+
+    assert np.all(totals[1] > 3 * totals[0])
+
+
 def test_broad_simulation_generates_both_relative_motion_signs() -> None:
     background = np.zeros((4, 240))
     config = replace(BROAD_MOTION, hrf_free_fraction=1, shifts_per_second=0)
