@@ -318,6 +318,26 @@ The corrected optical density is converted back to HbO and HbR.
 These baselines, both `*_v7_hbo-hbr` versions, and `mcunet_v1` require
 HbR. Evaluate them with `benchmark_v3`, `benchmark_v4`, or `benchmark_v5`.
 
+## Live (streaming) evaluation
+
+```sh
+uv run main.py evaluate VERSION --benchmark NAME --lookahead SEC [--hop SEC]
+```
+
+Live evaluation supports sequence versions with a model window length that
+process channels independently. `--hop` is the output block duration in seconds
+and defaults to 1. `--lookahead` is how many seconds of input to wait for after
+each block ends. The denoiser's delay ranges from lookahead to lookahead plus
+hop, with both durations rounded to samples. Each emitted block must fit in the
+model window after allowing for lookahead.
+
+The benchmark input preprocessing still runs offline, including the 0.5 Hz
+zero-phase low-pass and optical density computed from the whole recording.
+The measured delay covers only the denoiser. Live evaluation records both
+durations in `evaluation_<benchmark>_lookahead<L>[_hop<H>].json`. The filename
+includes the hop suffix for durations other than 1 second. Scores are saved
+without denoised outputs or example plots. `compare` reads the offline reports.
+
 ## benchmark_v1
 
 The benchmark uses all surviving channels from the held-out ds007420 subjects

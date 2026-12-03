@@ -45,7 +45,9 @@ from benchmark.simulated import (
 )
 from benchmark.wavelengths import recording_wavelengths, resting_sources
 from datasets import ds007420
+from evaluation.streaming import StreamingConfig
 from methods.base import Denoiser, Version
+from methods.sequence import SequenceVersion
 from pipelines.benchmark_outputs import save_outputs
 from pipelines.prepared_data import check_prepared_split, load_prepared_data
 from pipelines.reporting import write_report
@@ -156,10 +158,31 @@ def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
     return method
 
 
-def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
+def check_streaming_version(version: Version) -> None:
+    """Reject versions that cannot be evaluated live."""
+    if not isinstance(version, SequenceVersion):
+        raise ValueError("--lookahead is only supported for sequence versions.")
+    if version.channels_per_crop is not None:
+        raise ValueError("Live evaluation does not support channel groups.")
+    if not version.windowed_inference:
+        raise ValueError("Live evaluation requires a model window length.")
+
+
+def main(
+    version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3, *,
+    stream: StreamingConfig | None = None,
+) -> None:
     """Denoise the benchmark, then write metrics and plot inputs."""
     start = perf_counter()
+    if stream is not None:
+        check_streaming_version(version)
     method = _load_method(version, benchmark)
+    if stream is not None:
+        from evaluation.sequence import LoadedSequenceDenoiser
+
+        if not isinstance(method, LoadedSequenceDenoiser):
+            raise ValueError("--lookahead requires a sequence denoiser.")
+        method.enable_streaming(stream)
     simulated, cache_file = load_simulated_benchmark(benchmark)
     # Read the wavelength metadata only when it is needed, using the same
     # recordings without changing the shared benchmark caches or fingerprints.
@@ -283,7 +306,10 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
                 for injection in injections
             ))
         metrics["detection"] = detection_metrics(real_results)
-    save_outputs(version, benchmark, groups, denoised, real_results, denoised_hbr)
+    if stream is None:
+        save_outputs(
+            version, benchmark, groups, denoised, real_results, denoised_hbr
+        )
     inference_seconds = (
         simulated_seconds + motion_seconds + injected_seconds + detection_seconds
     )
@@ -332,7 +358,18 @@ def main(version: Version, benchmark: BenchmarkConfig = BENCHMARK_V3) -> None:
             "pipeline_seconds": perf_counter() - start,
         },
     }
-    write_report(version, f"evaluation_{benchmark.name}", report)
+    stage = f"evaluation_{benchmark.name}"
+    if stream is not None:
+        lookahead = str(stream.lookahead_seconds or 0).removesuffix(".0")
+        stage += f"_lookahead{lookahead}"
+        if stream.hop_seconds != 1:
+            hop = str(stream.hop_seconds).removesuffix(".0")
+            stage += f"_hop{hop}"
+        report.update(
+            lookahead_seconds=stream.lookahead_seconds,
+            hop_seconds=stream.hop_seconds,
+        )
+    write_report(version, stage, report)
     print(
         f"Evaluated {version.name} on {benchmark.name}: "
         f"{signal_count} simulated signals and "

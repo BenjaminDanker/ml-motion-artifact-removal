@@ -14,6 +14,7 @@ from torch import nn
 
 from config import InferenceConfig
 from evaluation.sequence_postprocessing import postprocess_output
+from evaluation.streaming import StreamingConfig, stream_signal
 from methods.base import Denoiser
 from methods.sequence_inputs import (
     SequenceInputMode,
@@ -65,6 +66,8 @@ def _blend_artifacts(
 class LoadedSequenceDenoiser(Denoiser):
     """Denoise signals in one pass or in overlapping training-size windows."""
 
+    stream: StreamingConfig | None = None
+
     def __init__(
         self,
         model: nn.Module,
@@ -101,9 +104,19 @@ class LoadedSequenceDenoiser(Denoiser):
     def supports_sampling_rate(self, sampling_rate_hz: float) -> bool:
         return isclose(sampling_rate_hz, self.sampling_rate_hz)
 
+    def enable_streaming(self, config: StreamingConfig) -> None:
+        """Select block inference for a windowed per-channel checkpoint."""
+        if self.channel_group is not None:
+            raise ValueError(
+                "Live evaluation does not support channel groups."
+            )
+        if self.window_length is None or self.window_length < 1:
+            raise ValueError("Live evaluation requires a model window length.")
+        self.stream = config
+
     def minimum_samples(self, sampling_rate_hz: float) -> int:
-        # TDDR-based inputs would otherwise reach the network uncorrected.
-        if self.input_mode in ("noisy", "hbo-hbr"):
+        # Live TDDR passes through prefixes that are too short for its filter.
+        if self.stream is not None or self.input_mode in ("noisy", "hbo-hbr"):
             return 1
         from methods.tddr.batch import MINIMUM_SAMPLES
 
@@ -139,6 +152,43 @@ class LoadedSequenceDenoiser(Denoiser):
             motion_gate=self.motion_gate,
         )
 
+    def _denoise_streaming(
+        self, signals: np.ndarray, sampling_rate_hz: float,
+    ) -> np.ndarray:
+        assert self.stream is not None and self.window_length is not None
+
+        def predict(inputs: np.ndarray) -> np.ndarray:
+            tensor = torch.from_numpy(inputs).to(self._device)
+            return self.model(tensor, return_artifact=True).cpu().numpy()
+
+        return stream_signal(
+            signals, predict, self.stream, sampling_rate_hz,
+            window_length=self.window_length, scale=self.scale,
+            input_mode=self.input_mode,
+            output_low_pass_hz=self.output_low_pass_hz,
+            motion_gate=self.motion_gate,
+        )
+
+    def _denoise_row(
+        self, row: np.ndarray, sampling_rate_hz: float,
+    ) -> np.ndarray:
+        primary, auxiliary = input_signals(
+            row[np.newaxis], sampling_rate_hz, self.input_mode
+        )
+        length = self.window_length
+        if length is not None and row.size > length:
+            artifact = self._windowed_artifact(primary, auxiliary, length)
+            scaled, mean = center_and_scale(primary, self.scale)
+            # Match the network's float32 subtraction for whole signals.
+            normalized = scaled[0] - artifact.astype(scaled.dtype)
+        else:
+            scaled, mean = scale_inputs(primary, auxiliary, self.scale)
+            inputs = torch.from_numpy(scaled).to(self._device)
+            normalized = self.model(inputs)[0].cpu().numpy()
+        output = normalized.astype(np.float64) * self.scale + mean[0]
+        # Gate the whole correction, including TDDR's in tddr-first mode.
+        return self._postprocess(row, output, sampling_rate_hz)
+
     @torch.no_grad()
     def denoise(
         self,
@@ -158,22 +208,12 @@ class LoadedSequenceDenoiser(Denoiser):
         denoised = np.empty(signals.shape, dtype=np.float64)
         for index, row in enumerate(signals):
             start = perf_counter()
-            primary, auxiliary = input_signals(
-                row[np.newaxis], sampling_rate_hz, self.input_mode
-            )
-            length = self.window_length
-            if length is not None and row.size > length:
-                artifact = self._windowed_artifact(primary, auxiliary, length)
-                scaled, mean = center_and_scale(primary, self.scale)
-                # Match the network's float32 subtraction for whole signals.
-                normalized = scaled[0] - artifact.astype(scaled.dtype)
+            if self.stream is not None:
+                denoised[index] = self._denoise_streaming(
+                    row, sampling_rate_hz
+                )
             else:
-                scaled, mean = scale_inputs(primary, auxiliary, self.scale)
-                inputs = torch.from_numpy(scaled).to(self._device)
-                normalized = self.model(inputs)[0].cpu().numpy()
-            output = normalized.astype(np.float64) * self.scale + mean[0]
-            # Gate the whole correction, including TDDR's in tddr-first mode.
-            denoised[index] = self._postprocess(row, output, sampling_rate_hz)
+                denoised[index] = self._denoise_row(row, sampling_rate_hz)
             if signal_seconds is not None:
                 signal_seconds.append(perf_counter() - start)
         return denoised
@@ -205,10 +245,15 @@ class LoadedSequenceDenoiser(Denoiser):
             return output[:, 0], output[:, 1]
         for row in range(len(signals)):
             start = perf_counter()
-            prediction = self._denoise_chromophores(signals[row])
-            output[row] = self._postprocess(
-                signals[row], prediction, sampling_rate_hz
-            )
+            if self.stream is not None:
+                output[row] = self._denoise_streaming(
+                    signals[row], sampling_rate_hz
+                )
+            else:
+                prediction = self._denoise_chromophores(signals[row])
+                output[row] = self._postprocess(
+                    signals[row], prediction, sampling_rate_hz
+                )
             if signal_seconds is not None:
                 signal_seconds.append(perf_counter() - start)
         return output[:, 0], output[:, 1]

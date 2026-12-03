@@ -22,6 +22,14 @@ def main() -> None:
         help=f"benchmark for evaluate, compare, or all (default {BENCHMARK_V3.name})",
     )
     parser.add_argument(
+        "--lookahead", metavar="SEC", type=float,
+        help="lookahead in seconds for live evaluation of sequence versions",
+    )
+    parser.add_argument(
+        "--hop", metavar="SEC", type=float,
+        help="block duration for live evaluation (default 1 second)",
+    )
+    parser.add_argument(
         "version",
         metavar="VERSION",
         nargs="?",
@@ -45,6 +53,12 @@ def main() -> None:
         parser.error("--output-dir is only supported by denoise")
     if args.benchmark is not None and stage not in ("evaluate", "compare", "all"):
         parser.error("--benchmark is only supported by evaluate, compare, and all")
+    if stage != "evaluate" and (
+        args.lookahead is not None or args.hop is not None
+    ):
+        parser.error("--lookahead and --hop are only supported by evaluate")
+    if args.hop is not None and args.lookahead is None:
+        parser.error("--hop requires --lookahead")
     if stage == "list" and args.version is not None:
         parser.error("list does not accept a VERSION or paths")
     if stage not in ("denoise", "compare") and args.extra:
@@ -92,7 +106,18 @@ def main() -> None:
     if stage in ("evaluate", "all"):
         from pipelines import evaluate_denoiser
 
-        evaluate_denoiser.main(version, benchmark)
+        if args.lookahead is None:
+            evaluate_denoiser.main(version, benchmark)
+        else:
+            from evaluation.streaming import StreamingConfig
+
+            try:
+                hop = 1.0 if args.hop is None else args.hop
+                stream = StreamingConfig(args.lookahead, hop)
+                evaluate_denoiser.check_streaming_version(version)
+            except ValueError as error:
+                parser.error(str(error))
+            evaluate_denoiser.main(version, benchmark, stream=stream)
     if stage == "denoise":
         from pipelines import denoise_recordings
 
