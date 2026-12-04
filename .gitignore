@@ -64,3 +64,4 @@ desktop.ini
 
 # Logs
 *.log
+/gpu-job.sh
