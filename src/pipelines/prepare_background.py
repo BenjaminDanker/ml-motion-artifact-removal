@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 
 from benchmark.settings import BenchmarkConfig
-from datasets import ds006377
+from datasets import ds006377, rest_movie_working_memory
 from datasets.bids import file_manifest
 from methods.sequence import SequenceVersion
 from pipelines.prepared_data import check_prepared_split
@@ -20,7 +20,10 @@ from preprocessing.dataset_loading import (
 )
 from preprocessing.hbo_cache import load_hbo_cache, save_hbo_cache
 from training.background import RaggedBackground, save_background
-from training.splits import SignalSplit, save_split, split_ds006377, split_signals
+from training.splits import (
+    SignalSplit, save_split, split_ds006377, split_rest_movie_working_memory,
+    split_signals,
+)
 
 
 def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> None:
@@ -36,9 +39,25 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
     hbr_rows, run_numbers, channel_labels, wavelengths = [], [], [], []
     splits: dict[str, SignalSplit] = {}
     report_datasets = {}
+    if version.imu_clean_background:
+        from methods.registry import REGISTRY
+        from training.imu_background import clean_background
+
+        source = version if version.training is not None else (
+            REGISTRY.lookup(version.checkpoint_version)
+        )
+        if not isinstance(source, SequenceVersion) or source.training is None:
+            raise ValueError("IMU background cleaning requires a training crop length.")
+        crop_length = source.training.crop_length
     for name in datasets:
         root = config.paths.dataset_root(name)
-        paths = rest_run_paths(name, root, preprocessing)
+        eligible_subjects = None
+        if name == rest_movie_working_memory.NAME:
+            eligible = split_rest_movie_working_memory(root)
+            eligible_subjects = (
+                *eligible.train_subjects, *eligible.validation_subjects
+            )
+        paths = rest_run_paths(name, root, preprocessing, eligible_subjects)
         manifest = file_manifest(root, rest_input_paths(name, paths))
         key = hashlib.sha256(json.dumps(
             [str(root.resolve()), asdict(preprocessing), manifest, "per_run"],
@@ -51,27 +70,40 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
             use_cache = all(run.hbr is not None for run in runs)
         if not use_cache:
             runs = load_resting_state_runs(
-                root, preprocessing, dataset=name, preserve_lengths=True,
+                root, preprocessing, subjects=eligible_subjects,
+                dataset=name, preserve_lengths=True,
                 include_hbr=True,
             )
             save_hbo_cache(cache_file, runs)
 
+        run_subjects = np.array([run.subject_number for run in runs])
+        report_datasets[name] = {
+            "source": "cache" if use_cache else "snirf",
+            "hbo_cache_file": str(cache_file),
+            "runs": len(runs),
+        }
+        if version.imu_clean_background:
+            runs, removed = clean_background(runs, paths, name, crop_length, rate)
+            if not runs:
+                raise ValueError(f"No {name} background runs fit a clean crop.")
+            report_datasets[name].update(
+                imu_removed_seconds=removed, retained_stretches=len(runs)
+            )
+            print(f"{name}: removed {removed:.2f} s during IMU background cleaning.")
         subjects = np.repeat(
             [run.subject_number for run in runs], [run.hbo.shape[1] for run in runs]
         )
         if name == ds006377.NAME:
             splits[name] = split_ds006377(root, subjects)
+        elif name == rest_movie_working_memory.NAME:
+            splits[name] = split_rest_movie_working_memory(root, subjects)
         else:
             split = config.split
             splits[name] = split_signals(
-                subjects, split.train_fraction, split.val_fraction, split.random_seed
+                subjects, split.train_fraction, split.val_fraction, split.random_seed,
+                subjects=run_subjects if version.imu_clean_background else None,
             )
-        report_datasets[name] = {
-            "source": "cache" if use_cache else "snirf",
-            "hbo_cache_file": str(cache_file),
-            "runs": len(runs),
-            "signals": subjects.size,
-        }
+        report_datasets[name]["signals"] = subjects.size
         subject_numbers.extend(subjects)
         row_datasets.extend([name] * subjects.size)
         rows.extend(row for run in runs for row in run.hbo.T)

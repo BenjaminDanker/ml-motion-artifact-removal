@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from benchmark.motion import ChromophoreMotionRecording, MotionRun
+from benchmark.natural_motion import NaturalMotionRun
 from benchmark.settings import BenchmarkV4Config, BenchmarkV5Config
 from simulation.hrf import spm_response
 
@@ -29,21 +30,24 @@ class InjectedResult:
 
 
 def response_designs(
-    run: MotionRun, shape: tuple[int, int], config: BenchmarkV4Config,
+    run: MotionRun | NaturalMotionRun, shape: tuple[int, int],
+    config: BenchmarkV4Config,
 ) -> Iterator[ResponseDesign]:
     """Draw three seeded designs on the run's sample grid."""
     return _response_designs(run, shape, config, detection=False)
 
 
 def detection_designs(
-    run: MotionRun, shape: tuple[int, int], config: BenchmarkV5Config,
+    run: MotionRun | NaturalMotionRun, shape: tuple[int, int],
+    config: BenchmarkV5Config,
 ) -> Iterator[ResponseDesign]:
     """Draw three weaker designs from a separate seed stream."""
     return _response_designs(run, shape, config, detection=True)
 
 
 def _response_designs(
-    run: MotionRun, shape: tuple[int, int], config: BenchmarkV4Config,
+    run: MotionRun | NaturalMotionRun, shape: tuple[int, int],
+    config: BenchmarkV4Config,
     *, detection: bool,
 ) -> Iterator[ResponseDesign]:
     channels, samples = shape
@@ -64,10 +68,16 @@ def _response_designs(
     if not 0 <= low <= high < np.inf or high == 0:
         raise ValueError("Injected amplitudes must be finite and positive.")
     amplitude_range = (high / 4, high / 2) if detection else ((low + high) / 2, high)
-    # Place detection draws in a branch beyond the three v4 children.
-    seed = np.random.SeedSequence([
-        config.random_seed, int(run.dataset[2:]), run.subject, run.run,
-    ], spawn_key=(3,) if detection else ())
+    if isinstance(run, NaturalMotionRun):
+        seed = np.random.SeedSequence(
+            [config.random_seed, run.subject, run.run],
+            spawn_key=(4, int(run.task == "movie"), int(detection)),
+        )
+    else:
+        # Place detection draws in a branch beyond the three v4 children.
+        seed = np.random.SeedSequence([
+            config.random_seed, int(run.dataset[2:]), run.subject, run.run,
+        ], spawn_key=(3,) if detection else ())
     for child in seed.spawn(3):
         rng = np.random.default_rng(child)
         onsets = [rng.uniform(0, min(15, last_onset))]

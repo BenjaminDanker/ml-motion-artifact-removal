@@ -18,6 +18,7 @@ from config import PathsConfig
     ("benchmark_v2", "b5c17265ef5e"),
     ("benchmark_v3", "b1dd3e1e9d79"),
     ("benchmark_v4", "5dc53014e02d"),
+    ("benchmark_v5", "39a706ac28df"),
 ])
 def test_legacy_benchmark_fingerprints(version: str, expected: str) -> None:
     paths = PathsConfig(raw_data_dir=Path("/benchmark-fixture/ds007420"))

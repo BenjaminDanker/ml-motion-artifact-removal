@@ -49,6 +49,12 @@ class SequenceVersion(Version):
     output_low_pass_hz: float | None = None
     motion_gate: float | None = None
     run_simulation: RunSimulationConfig | None = None
+    imu_clean_background: bool = field(default=False, kw_only=True)
+
+    @property
+    def uses_ragged_background(self) -> bool:
+        """Use independent run grids for multi-dataset or IMU-cleaned preparation."""
+        return not self.legacy_background or self.imu_clean_background
 
     @property
     def requires_hbr(self) -> bool:

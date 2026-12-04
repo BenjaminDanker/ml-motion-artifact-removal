@@ -4,7 +4,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from benchmark.evaluation import MotionResult
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config
+from benchmark.natural_motion import NaturalMotionRun
+from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV6Config
 from benchmark.simulated import SimulatedGroups, simulation_group_arrays
 from methods.base import Version
 from visualization.plots import plot_denoising_example, plot_motion_example
@@ -45,29 +46,6 @@ def save_outputs(
         sampling_rate_hz=config.sampling_rate_hz, **arrays,
     )
 
-    motion_arrays = {}
-    for index, result in enumerate(motion):
-        for key, values in vars(result.recording).items():
-            motion_arrays[f"run_{index}_{key}"] = values
-        motion_arrays[f"run_{index}_denoised"] = result.denoised
-        if result.denoised_hbr is not None:
-            motion_arrays[f"run_{index}_denoised_hbr"] = result.denoised_hbr
-        for number, injection in enumerate(result.injected):
-            prefix = f"run_{index}_injection_{number}"
-            for key, values in vars(injection.design).items():
-                motion_arrays[f"{prefix}_{key}"] = values
-            motion_arrays[f"{prefix}_denoised"] = injection.denoised
-            if injection.denoised_hbr is not None:
-                hbr_key = f"{prefix}_denoised_hbr"
-                motion_arrays[hbr_key] = injection.denoised_hbr
-        for number, statistics in enumerate(result.detection):
-            prefix = f"run_{index}_detection_{number}"
-            for label, chromophores in statistics.items():
-                for chromophore, (positive, negative) in chromophores.items():
-                    if positive.size:
-                        key = f"{prefix}_{label}_{chromophore}"
-                        motion_arrays[f"{key}_positive_t_statistics"] = positive
-                        motion_arrays[f"{key}_negative_t_statistics"] = negative
     np.savez_compressed(
         motion_file,
         benchmark=config.name,
@@ -76,7 +54,7 @@ def save_outputs(
         run_numbers=[result.run.run for result in motion],
         recording_paths=[str(result.run.recording_path) for result in motion],
         **motion_metadata,
-        **motion_arrays,
+        **_motion_arrays(motion),
     )
 
     group = next(
@@ -126,3 +104,59 @@ def save_outputs(
     else:
         plt.close(example)
         plt.close(real_example)
+
+
+def _motion_arrays(motion: list[MotionResult]) -> dict[str, np.ndarray]:
+    motion_arrays = {}
+    for index, result in enumerate(motion):
+        imu = isinstance(result.run, NaturalMotionRun)
+        for key, values in vars(result.recording).items():
+            if imu and key in ("movement", "quiet"):
+                key = f"imu_{key}"
+            motion_arrays[f"run_{index}_{key}"] = values
+        motion_arrays[f"run_{index}_denoised"] = result.denoised
+        if result.denoised_hbr is not None:
+            motion_arrays[f"run_{index}_denoised_hbr"] = result.denoised_hbr
+        for number, injection in enumerate(result.injected):
+            prefix = f"run_{index}_injection_{number}"
+            for key, values in vars(injection.design).items():
+                motion_arrays[f"{prefix}_{key}"] = values
+            motion_arrays[f"{prefix}_denoised"] = injection.denoised
+            if injection.denoised_hbr is not None:
+                hbr_key = f"{prefix}_denoised_hbr"
+                motion_arrays[hbr_key] = injection.denoised_hbr
+        for number, statistics in enumerate(result.detection):
+            prefix = f"run_{index}_detection_{number}"
+            for label, chromophores in statistics.items():
+                for chromophore, (positive, negative) in chromophores.items():
+                    if positive.size:
+                        key = f"{prefix}_{label}_{chromophore}"
+                        motion_arrays[f"{key}_positive_t_statistics"] = positive
+                        motion_arrays[f"{key}_negative_t_statistics"] = negative
+    return motion_arrays
+
+
+def save_natural_motion_outputs(
+    version: Version, config: BenchmarkV6Config, results: list[MotionResult],
+) -> None:
+    """Save IMU masks, response designs and detection t-statistics."""
+    tasks = []
+    for result in results:
+        assert isinstance(result.run, NaturalMotionRun)
+        tasks.append(result.run.task)
+    version.processed_dir.mkdir(parents=True, exist_ok=True)
+    tasks = []
+    for result in results:
+        assert isinstance(result.run, NaturalMotionRun)
+        tasks.append(result.run.task)
+    np.savez_compressed(
+        version.processed_dir / f"denoised_natural_motion_{config.name}.npz",
+        benchmark=config.name,
+        sampling_rate_hz=config.sampling_rate_hz,
+        skip_leading_samples=config.skip_leading_samples,
+        subject_numbers=[result.run.subject for result in results],
+        run_numbers=[result.run.run for result in results],
+        recording_paths=[str(result.run.recording_path) for result in results],
+        tasks=tasks,
+        **_motion_arrays(results),
+    )

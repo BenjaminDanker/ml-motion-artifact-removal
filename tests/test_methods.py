@@ -2,6 +2,7 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from config import (
     ArtifactBankConfig,
     LSTMTrainingConfig,
+    PathsConfig,
     PreprocessingConfig,
     SequenceTrainingConfig,
 )
@@ -54,6 +56,8 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "mcunet_v1_channel-attention": True,
         "mcunet_v2_channel-attention-dense": True,
         "mcunet_v3_channel-attention-dense-gated": False,
+        "mcunet_v4_channel-attention-imu-clean": True,
+        "mcunet_v5_channel-attention-imu-clean-gated": False,
         "transformer_v1_patch-encoder": True,
         "transformer_v2_patch-encoder-gated": False,
         "transformer_v3_gpt2-frozen": True,
@@ -96,6 +100,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
         "unet_v15_hbo-hbr-broad-gated", "unet_v17_hbo-hbr-dense-gated",
         "unet_v19_hbo-hbr-dense-transformer-gated",
         "mcunet_v3_channel-attention-dense-gated",
+        "mcunet_v5_channel-attention-imu-clean-gated",
         "transformer_v2_patch-encoder-gated", "transformer_v4_gpt2-frozen-gated",
         "transformer_v6_roberta-frozen-gated",
     }
@@ -105,6 +110,39 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
         if isinstance(version, SequenceVersion)
         and (version.output_low_pass_hz is not None or version.motion_gate is not None)
     } == dict.fromkeys(enabled, (0.5, 1.0))
+
+
+def test_existing_version_report_settings(tmp_path: Path) -> None:
+    snapshot = {}
+    for version in REGISTRY.versions():
+        if isinstance(version, SequenceVersion) and version.imu_clean_background:
+            continue
+        if isinstance(version.training, LSTMTrainingConfig):
+            version = replace(version, training=replace(version.training, num_workers=1))
+        paths = PathsConfig(results_root=tmp_path)
+        version = replace(version, preparation=replace(version.preparation, paths=paths))
+        write_report(version, "settings", {})
+        report = json.loads((version.results_dir / "settings.json").read_text())
+        settings = report["settings"]
+        settings["preparation"].pop("paths")
+        snapshot[version.name] = settings
+    fingerprint = sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+    assert fingerprint == "be47277c0820fcaff8d2cee6c30ddcad4ae311201e3ee28afb6e175bb56b6869"
+
+
+def test_imu_clean_versions_keep_the_dense_recipe() -> None:
+    base = REGISTRY.lookup("mcunet_v2")
+    clean = REGISTRY.lookup("mcunet_v4")
+    gated = REGISTRY.lookup("mcunet_v5")
+    assert clean == replace(
+        base, name=clean.name, imu_clean_background=True,
+        background_datasets=("ds007420", "ds006377", "rest_movie_working_memory"),
+    )
+    assert gated == replace(
+        REGISTRY.lookup("mcunet_v3"), name=gated.name,
+        checkpoint_source=clean.name, imu_clean_background=True,
+        background_datasets=clean.background_datasets,
+    )
 
 
 def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
@@ -133,6 +171,8 @@ def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
         "unet_v19_hbo-hbr-dense-transformer-gated": dense_training,
         "mcunet_v2_channel-attention-dense": shared_training,
         "mcunet_v3_channel-attention-dense-gated": shared_training,
+        "mcunet_v4_channel-attention-imu-clean": shared_training,
+        "mcunet_v5_channel-attention-imu-clean-gated": shared_training,
         "transformer_v1_patch-encoder": dense_training,
         "transformer_v2_patch-encoder-gated": dense_training,
         "transformer_v3_gpt2-frozen": dense_training,

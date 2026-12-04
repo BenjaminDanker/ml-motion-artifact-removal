@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from config import SequenceTrainingConfig
-from datasets import ds006377, ds007420
+from datasets import ds006377, ds007420, rest_movie_working_memory
 from methods.sequence import ModelSettings, SequenceVersion
 from methods.unet.versions import DENSE_TRAINING, LONG_COSINE_TRAINING, dense_gated
 
@@ -42,8 +42,20 @@ CHANNEL_ATTENTION_DENSE = replace(
     run_simulation=replace(DENSE_TRAINING, shared_motion=True),
 )
 
+CHANNEL_ATTENTION_IMU_CLEAN = replace(
+    CHANNEL_ATTENTION_DENSE, name="mcunet_v4_channel-attention-imu-clean",
+    background_datasets=(
+        *CHANNEL_ATTENTION_DENSE.background_datasets, rest_movie_working_memory.NAME,
+    ),
+    imu_clean_background=True,
+)
+
 VERSIONS = (
     CHANNEL_ATTENTION,
     CHANNEL_ATTENTION_DENSE,
     dense_gated(CHANNEL_ATTENTION_DENSE, "mcunet_v3_channel-attention-dense-gated"),
+    CHANNEL_ATTENTION_IMU_CLEAN,
+    dense_gated(
+        CHANNEL_ATTENTION_IMU_CLEAN, "mcunet_v5_channel-attention-imu-clean-gated"
+    ),
 )

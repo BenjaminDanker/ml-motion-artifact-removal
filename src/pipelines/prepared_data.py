@@ -3,12 +3,14 @@
 import numpy as np
 
 from benchmark.settings import BENCHMARK_V2, BenchmarkConfig, BenchmarkV2Config
-from datasets import ds007420
+from datasets import ds007420, rest_movie_working_memory
 from methods.base import Version
 from methods.sequence import SequenceVersion
 from simulation.training_pairs import TrainingPairs, load_training_pairs
 from training.background import Background, RaggedBackground, load_background
-from training.splits import PreparedSplit, SignalSplit, load_split
+from training.splits import (
+    PreparedSplit, SignalSplit, load_split, split_rest_movie_working_memory,
+)
 
 
 def check_prepared_split(
@@ -23,6 +25,12 @@ def check_prepared_split(
         benchmark.check_split(root, subjects, name)
         if name != ds007420.NAME and not isinstance(benchmark, BenchmarkV2Config):
             BENCHMARK_V2.check_split(root, subjects, name)
+        if name == rest_movie_working_memory.NAME:
+            held_out = split_rest_movie_working_memory(root).test_subjects
+            if overlap := sorted(set(held_out).intersection(subjects)):
+                raise ValueError(
+                    f"Found held-out {name} subjects in the split: {overlap}."
+                )
 
 
 def load_prepared_data(
@@ -49,7 +57,7 @@ def load_prepared_data(
     if isinstance(data, RaggedBackground):
         matches = (
             isinstance(version, SequenceVersion)
-            and not version.legacy_background
+            and version.uses_ragged_background
             and isinstance(split, dict)
             and tuple(split) == version.background_datasets
             and set(split) == set(data.datasets)
@@ -60,7 +68,10 @@ def load_prepared_data(
         )
     else:
         matches = (
-            (not isinstance(version, SequenceVersion) or version.legacy_background)
+            (
+                not isinstance(version, SequenceVersion)
+                or not version.uses_ragged_background
+            )
             and isinstance(split, SignalSplit)
             and np.array_equal(split.signal_subjects, data.subject_numbers)
         )

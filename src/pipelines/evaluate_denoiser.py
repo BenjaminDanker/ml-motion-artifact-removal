@@ -12,6 +12,7 @@ from benchmark.detection import detection_samples
 from benchmark.evaluation import (
     MotionResult,
     detection_metrics,
+    natural_motion_metrics,
     real_motion_metrics,
     semi_simulated_metrics,
     simulated_group_metrics,
@@ -22,6 +23,9 @@ from benchmark.motion import (
     ChromophoreMotionRecording,
     find_motion_runs,
     load_motion_recording,
+)
+from benchmark.natural_motion import (
+    NaturalMotionRun, find_natural_motion_runs, load_natural_motion,
 )
 from benchmark.semi_simulated import (
     InjectedResult,
@@ -36,6 +40,7 @@ from benchmark.settings import (
     BenchmarkV3Config,
     BenchmarkV4Config,
     BenchmarkV5Config,
+    BenchmarkV6Config,
     benchmark_settings,
 )
 from benchmark.simulated import (
@@ -48,7 +53,7 @@ from datasets import ds007420
 from evaluation.streaming import StreamingConfig
 from methods.base import Denoiser, Version
 from methods.sequence import SequenceVersion
-from pipelines.benchmark_outputs import save_outputs
+from pipelines.benchmark_outputs import save_natural_motion_outputs, save_outputs
 from pipelines.prepared_data import check_prepared_split, load_prepared_data
 from pipelines.reporting import write_report
 from training.splits import SignalSplit
@@ -111,6 +116,43 @@ def _denoise_injections(
         seconds += elapsed
         results.append(InjectedResult(design, output, output_hbr))
     return tuple(results), seconds
+
+
+def _evaluate_natural_motion(
+    method: Denoiser,
+    run: NaturalMotionRun,
+    config: BenchmarkV6Config,
+    version: Version,
+    signal_seconds: list[float],
+) -> tuple[MotionResult, float]:
+    recording, wavelengths = load_natural_motion(
+        run, config, version.denoising.preprocessing
+    )
+    if not method.requires_wavelengths:
+        wavelengths = None
+    description = str(run.recording_path)
+    output, output_hbr, seconds = _denoise(
+        method, recording.preprocessed, config, description, signal_seconds,
+        (recording.preprocessed_hbr, recording.channel_labels), wavelengths,
+    )
+    shape = recording.preprocessed.shape
+    injected, recovery_seconds = _denoise_injections(
+        method, recording, response_designs(run, shape, config), config,
+        description, signal_seconds, wavelengths,
+    )
+    detected, detection_seconds = _denoise_injections(
+        method, recording, detection_designs(run, shape, config), config,
+        description, signal_seconds, wavelengths,
+    )
+    statistics = tuple(
+        detection_samples(
+            recording, item, output, output_hbr, config.skip_leading_samples
+        )
+        for item in detected
+    )
+    return MotionResult(
+        run, recording, output, output_hbr, injected, statistics
+    ), seconds + recovery_seconds + detection_seconds
 
 
 def _load_method(version: Version, benchmark: BenchmarkConfig) -> Denoiser:
@@ -183,6 +225,9 @@ def main(
         if not isinstance(method, LoadedSequenceDenoiser):
             raise ValueError("--lookahead requires a sequence denoiser.")
         method.enable_streaming(stream)
+    config = benchmark
+    if isinstance(config, BenchmarkV6Config):
+        benchmark = config.v5_config()
     simulated, cache_file = load_simulated_benchmark(benchmark)
     # Read the wavelength metadata only when it is needed, using the same
     # recordings without changing the shared benchmark caches or fingerprints.
@@ -306,16 +351,37 @@ def main(
                 for injection in injections
             ))
         metrics["detection"] = detection_metrics(real_results)
+    natural_results: list[MotionResult] = []
+    natural_signal_seconds: list[float] = []
+    natural_seconds = 0.0
+    benchmark_inputs = {"simulated": cache_file.stem, "real_motion": motion_id}
+    if isinstance(config, BenchmarkV6Config):
+        natural_runs = find_natural_motion_runs(config)
+        dataset = NaturalMotionRun.dataset
+        benchmark_inputs["natural_motion"] = input_id(
+            config, (run.recording_path for run in natural_runs), dataset
+        )
+        for run in natural_runs:
+            result, elapsed = _evaluate_natural_motion(
+                method, run, config, version, natural_signal_seconds
+            )
+            natural_results.append(result)
+            natural_seconds += elapsed
+        metrics["natural_motion"] = natural_motion_metrics(natural_results, config)
+        if stream is None:
+            save_natural_motion_outputs(version, config, natural_results)
     if stream is None:
         save_outputs(
-            version, benchmark, groups, denoised, real_results, denoised_hbr
+            version, config, groups, denoised, real_results, denoised_hbr
         )
     inference_seconds = (
         simulated_seconds + motion_seconds + injected_seconds + detection_seconds
+        + natural_seconds
     )
     signal_seconds = (
         simulated_signal_seconds + motion_signal_seconds
         + injected_signal_seconds + detection_signal_seconds
+        + natural_signal_seconds
     )
     signal_count = sum(output.shape[0] for output in denoised)
     lengths = sorted({output.shape[1] for output in denoised})
@@ -325,10 +391,12 @@ def main(
     )
     if isinstance(benchmark, BenchmarkV5Config):
         extra_timings["detection_inference_seconds"] = detection_seconds
+    if natural_results:
+        extra_timings["natural_motion_inference_seconds"] = natural_seconds
     report = {
-        "benchmark": benchmark.name,
-        "benchmark_settings": benchmark_settings(benchmark),
-        "benchmark_inputs": {"simulated": cache_file.stem, "real_motion": motion_id},
+        "benchmark": config.name,
+        "benchmark_settings": benchmark_settings(config),
+        "benchmark_inputs": benchmark_inputs,
         "device": method.device,
         "checkpoint_path": (
             str(version.checkpoint_file) if version.uses_checkpoint else None
@@ -358,7 +426,19 @@ def main(
             "pipeline_seconds": perf_counter() - start,
         },
     }
-    stage = f"evaluation_{benchmark.name}"
+    if natural_results:
+        report["dataset"]["natural_motion_runs"] = [
+            {
+                **vars(result.run),
+                "dataset": result.run.dataset,
+                "channels": result.recording.channel_labels.size,
+                "samples": result.recording.time.size,
+                "imu_movement_samples": int(result.recording.movement.sum()),
+                "imu_quiet_samples": int(result.recording.quiet.sum()),
+            }
+            for result in natural_results
+        ]
+    stage = f"evaluation_{config.name}"
     if stream is not None:
         lookahead = str(stream.lookahead_seconds or 0).removesuffix(".0")
         stage += f"_lookahead{lookahead}"
@@ -370,9 +450,16 @@ def main(
             hop_seconds=stream.hop_seconds,
         )
     write_report(version, stage, report)
+    run_summary = f"and {len(real_results)} real-motion runs"
+    separator = " "
+    if natural_results:
+        run_summary = (
+            f"{len(real_results)} real-motion runs, "
+            f"and {len(natural_results)} natural-motion runs"
+        )
+        separator = ", "
     print(
-        f"Evaluated {version.name} on {benchmark.name}: "
-        f"{signal_count} simulated signals and "
-        f"{len(real_results)} real-motion runs. "
+        f"Evaluated {version.name} on {config.name}: "
+        f"{signal_count} simulated signals{separator}{run_summary}. "
         f"Inference took {inference_seconds:.2f} s on {method.device}."
     )

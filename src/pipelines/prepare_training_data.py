@@ -22,7 +22,7 @@ from visualization.plots import plot_example_run
 
 def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     """Save this version's training data and subject split."""
-    if isinstance(version, SequenceVersion) and not version.legacy_background:
+    if isinstance(version, SequenceVersion) and version.uses_ragged_background:
         prepare_background(version, benchmark or BENCHMARK_V2)
         return
     benchmark = benchmark or BENCHMARK_V1

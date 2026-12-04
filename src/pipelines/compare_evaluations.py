@@ -5,7 +5,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from benchmark.settings import BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5
+from benchmark.settings import (
+    BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5, BENCHMARK_V6,
+)
 from config import RESULTS_DIR
 
 MetricColumn = tuple[str, str, str, str]
@@ -72,6 +74,41 @@ _DETECTION_COLUMNS: tuple[MetricColumn, ...] = (
         "HbR responses detected at 5% false alarms (fraction, higher is better)",
     ),
 )
+_NATURAL_COLUMNS: tuple[MetricColumn, ...] = (
+    (
+        "natural_motion", "motion_left_in", ".3f",
+        "Natural motion left in, IMU-marked "
+        "(movement/quiet power, closest to 1 is best)",
+    ),
+    (
+        "natural_motion", "clean_stretches_kept_r", ".3f",
+        "Natural clean stretches kept, IMU-marked (r, higher is better)",
+    ),
+    *(
+        (
+            "natural_motion", f"{chromo.lower()}_amplitude_error_percent", ".2f",
+            f"{chromo} response added to natural motion "
+            "(amplitude error, % of true, lower is better)",
+        )
+        for chromo in ("HbO", "HbR")
+    ),
+    *(
+        column
+        for chromo in ("HbO", "HbR")
+        for column in (
+            (
+                "natural_motion", f"{chromo.lower()}_auc", ".3f",
+                f"{chromo} response detection in natural motion, ROC AUC "
+                "(higher is better)",
+            ),
+            (
+                "natural_motion", f"{chromo.lower()}_tpr_at_5pct_fpr", ".3f",
+                f"{chromo} responses detected in natural motion at 5% false alarms "
+                "(fraction, higher is better)",
+            ),
+        )
+    ),
+)
 
 
 def _row(
@@ -79,13 +116,14 @@ def _row(
     metrics: dict[str, Any],
     label: str,
     columns: tuple[MetricColumn, ...],
-    dataset: str | None,
+    group: str | None,
+    grouping: str,
 ) -> str:
     cells = [name]
     for part, metric, spec, _ in columns:
         scores = metrics[part]
-        if dataset is not None:
-            scores = scores["per_dataset"][dataset]
+        if group is not None:
+            scores = scores[grouping][group]
         value = scores[label][metric]
         cells.append(format(value, spec) if value is not None else "—")
     return "| " + " | ".join(cells) + " |"
@@ -94,18 +132,23 @@ def _row(
 def _table(
     reports: list[dict[str, Any]],
     columns: tuple[MetricColumn, ...],
-    dataset: str | None = None,
+    group: str | None = None,
+    *,
+    grouping: str = "per_dataset",
 ) -> list[str]:
     headers = ["Version", *(header for _, _, _, header in columns)]
     baseline = _row(
-        "Uncorrected input", reports[0]["metrics"], "uncorrected", columns, dataset
+        "Uncorrected input", reports[0]["metrics"], "uncorrected",
+        columns, group, grouping,
     )
     return [
         "| " + " | ".join(headers) + " |",
         "| " + " | ".join(["---"] * len(headers)) + " |",
         baseline,
         *(
-            _row(report["version"], report["metrics"], "output", columns, dataset)
+            _row(
+                report["version"], report["metrics"], "output", columns, group, grouping
+            )
             for report in reports
         ),
     ]
@@ -159,18 +202,26 @@ def main(
 
     sections = (("simulated", "Simulated"), ("real_motion", "Real motion"))
     all_columns = _COLUMNS
-    if benchmark in (BENCHMARK_V4.name, BENCHMARK_V5.name):
+    if benchmark in (BENCHMARK_V4.name, BENCHMARK_V5.name, BENCHMARK_V6.name):
         sections += (("semi_simulated", "Semi-simulated real motion"),)
         all_columns += _RESPONSE_COLUMNS
-    if benchmark == BENCHMARK_V5.name:
+    if benchmark in (BENCHMARK_V5.name, BENCHMARK_V6.name):
         sections += (("detection", "Response detection in real motion"),)
         all_columns += _DETECTION_COLUMNS
+    if benchmark == BENCHMARK_V6.name:
+        all_columns += _NATURAL_COLUMNS
     lines = [f"# Comparison on {benchmark}", "", *_table(reports, all_columns)]
     for part, title in sections:
         columns = tuple(column for column in all_columns if column[0] == part)
         for dataset in sorted(reports[0]["metrics"][part].get("per_dataset", {})):
             lines.extend([
                 "", f"## {title} · {dataset}", "", *_table(reports, columns, dataset)
+            ])
+    if benchmark == BENCHMARK_V6.name:
+        for task in ("rest", "movie"):
+            lines.extend([
+                "", f"## Natural motion · {task}", "",
+                *_table(reports, _NATURAL_COLUMNS, task, grouping="per_task"),
             ])
     table = "\n".join(lines) + "\n"
     (results_root / f"comparison_{benchmark}.md").write_text(table, encoding="utf-8")

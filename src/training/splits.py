@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from config import SubjectSplitConfig
-from datasets import ds006377
+from datasets import ds006377, rest_movie_working_memory
 from datasets.bids import subject_numbers as bids_subject_numbers
 
 
@@ -88,6 +88,21 @@ def split_ds006377(
         subjects if row_subjects is None else row_subjects,
         config.train_fraction, config.val_fraction, config.random_seed,
         subjects=subjects,
+    )
+
+
+def split_rest_movie_working_memory(
+    root: Path, row_subjects: np.ndarray | None = None,
+) -> SignalSplit:
+    """Hold out four of 16 subjects, reserving one for validation."""
+    subjects = np.array(bids_subject_numbers(root), dtype=int)
+    if subjects.size != 16:
+        raise ValueError(
+            f"Expected 16 {rest_movie_working_memory.NAME} subjects in {root}."
+        )
+    return split_signals(
+        subjects if row_subjects is None else row_subjects,
+        11 / 16, 1 / 16, rest_movie_working_memory.SPLIT_SEED, subjects=subjects,
     )
 
 

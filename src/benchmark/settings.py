@@ -1,13 +1,14 @@
 """Frozen settings and subject protection for the shared benchmark."""
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from math import isfinite
 from pathlib import Path
 
 from config import CLASSICAL_DENOISING, PathsConfig, PreprocessingConfig
-from datasets import ds005929, ds006377, ds007420
+from datasets import ds005929, ds006377, ds007420, rest_movie_working_memory
 from datasets.bids import subject_numbers
+from datasets.imu import IMUMotionConfig
 from simulation.randomized import RandomizedSimulationConfig
 from simulation.run import BROAD_MOTION, SHARED_MOTION, RunSimulationConfig
 
@@ -105,14 +106,39 @@ class BenchmarkV5Config(BenchmarkV4Config):
     name: str = "benchmark_v5"
 
 
+@dataclass(frozen=True)
+class BenchmarkV6Config(BenchmarkV5Config):
+    name: str = "benchmark_v6"
+    imu_motion: IMUMotionConfig = field(default_factory=IMUMotionConfig)
+
+    def test_subjects(self, dataset: str, root: Path) -> tuple[int, ...]:
+        if dataset == rest_movie_working_memory.NAME:
+            from training.splits import split_rest_movie_working_memory
+
+            return tuple(map(int, split_rest_movie_working_memory(root).test_subjects))
+        return super().test_subjects(dataset, root)
+
+    def v5_config(self) -> BenchmarkV5Config:
+        """Reuse the v5 inputs, settings, and cache for the inherited tests."""
+        settings = {
+            item.name: getattr(self, item.name) for item in fields(BenchmarkV5Config)
+        }
+        settings["name"] = BENCHMARK_V5.name
+        return BenchmarkV5Config(**settings)
+
+
 BENCHMARK_V1 = BenchmarkConfig()
 BENCHMARK_V2 = BenchmarkV2Config()
 BENCHMARK_V3 = BenchmarkV3Config()
 BENCHMARK_V4 = BenchmarkV4Config()
 BENCHMARK_V5 = BenchmarkV5Config()
+BENCHMARK_V6 = BenchmarkV6Config()
 BENCHMARKS = {
     config.name: config
-    for config in (BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5)
+    for config in (
+        BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3,
+        BENCHMARK_V4, BENCHMARK_V5, BENCHMARK_V6,
+    )
 }
 
 

@@ -22,7 +22,9 @@ def main(versions: Iterable[Version]) -> None:
             "example_denoising.png": results_dir / "example_denoising.png",
             "example_real_motion.png": results_dir / "example_real_motion.png",
         }
-        if not isinstance(version, SequenceVersion) or version.legacy_background:
+        if (
+            not isinstance(version, SequenceVersion) or not version.uses_ragged_background
+        ):
             files["shared HbO cache"] = version.preparation.hbo_cache_file
         if version.uses_checkpoint:
             files["model.pt"] = version.checkpoint_file

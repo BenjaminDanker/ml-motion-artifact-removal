@@ -12,6 +12,7 @@ from benchmark.settings import (
     BenchmarkV3Config,
     BenchmarkV4Config,
     BenchmarkV5Config,
+    BenchmarkV6Config,
     benchmark_settings,
 )
 from datasets import ds007420
@@ -41,6 +42,16 @@ _DENSITY_CODE_DIGEST_ALIASES = {
         "672bb7b056a2ea9dd887649bff703763114a899e22942a18ebea94055a5696da",
 }
 
+# The opt-in natural-motion and IMU preparation paths leave legacy inputs unchanged.
+_IMU_CODE_DIGEST_ALIASES = {
+    "f476026537f0ee07049db69ae46e1fb5d72e2c51a682446f2729cb1f3bf438a2":
+        "5fca5908cdbbb05f108840a432c7a0f1f4c64f9cb207dd65cba75be5b9f4600a",
+    "34885c7e503ee09845564382addd8d22dede92460dcf01b7a010afc25791d8f6":
+        "5fa3646314bbc701a181b66bbd3a1fe79335928eb4adb2d6058ceb404e5ffe5d",
+    "68954a572503cf8478b5f89ce5263700824fe9c715f0b8a846ccf40a03c99990":
+        "76958ad2c42eaa62040b841fcdf35b02a2efb440bcf5ee42ca27065884e98787",
+}
+
 
 def _simulation_code_digest(config: BenchmarkConfig) -> str:
     """Change the fingerprint when the simulation code changes."""
@@ -62,7 +73,16 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
         digest.update(Path(__file__).with_name("semi_simulated.py").read_bytes())
     if isinstance(config, BenchmarkV5Config):
         digest.update(Path(__file__).with_name("detection.py").read_bytes())
+    if isinstance(config, BenchmarkV6Config):
+        for name in (
+            "benchmark/natural_motion.py", "benchmark/motion_metrics.py",
+            "benchmark/evaluation.py", "datasets/rest_movie_working_memory.py",
+            "datasets/imu.py",
+        ):
+            digest.update((source / name).read_bytes())
+        return digest.hexdigest()
     code_id = digest.hexdigest()
+    code_id = _IMU_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if isinstance(config, BenchmarkV4Config) and not isinstance(
         config, BenchmarkV5Config
     ):

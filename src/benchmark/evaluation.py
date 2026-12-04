@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 
@@ -12,20 +13,24 @@ from benchmark.motion import (
     MotionRun,
 )
 from benchmark.motion_metrics import motion_indicators, summarize_motion
+from benchmark.natural_motion import NaturalMotionRun
 from benchmark.pooled_simulation import SimulationScores, pool_scores
 from benchmark.semi_simulated import InjectedResult, amplitude_samples
 from benchmark.settings import (
     BenchmarkConfig,
     BenchmarkV2Config,
     BenchmarkV4Config,
+    BenchmarkV6Config,
 )
 from benchmark.simulated import SimulatedBenchmark, SimulatedGroups, SimulatedRunBenchmark
 from evaluation.metrics import dilate_events, score_simulated
 
+ScorePair = dict[str, dict[str, float | None]]
+
 
 @dataclass(frozen=True)
 class MotionResult:
-    run: MotionRun
+    run: MotionRun | NaturalMotionRun
     recording: MotionRecording
     denoised: np.ndarray
     denoised_hbr: np.ndarray | None = None
@@ -33,21 +38,30 @@ class MotionResult:
     detection: tuple[DetectionSamples, ...] = ()
 
 
+def _motion_group(run: MotionRun | NaturalMotionRun) -> str:
+    return run.task if isinstance(run, NaturalMotionRun) else run.dataset
+
+
 def _grouped_metrics(
     datasets: np.ndarray, subjects: np.ndarray,
-    score: Callable[[np.ndarray], dict[str, dict[str, float | None]]],
+    score: Callable[[np.ndarray], ScorePair],
+    *, per_task: bool = False,
 ) -> dict[str, object]:
     per_dataset = {}
     per_subject = {}
     for name in np.unique(datasets):
         keep = datasets == name
         per_dataset[name] = score(keep)
-        per_subject[name] = {
-            int(subject): score(keep & (subjects == subject))
-            for subject in np.unique(subjects[keep])
-        }
+        if not per_task:
+            per_subject[name] = {
+                int(subject): score(keep & (subjects == subject))
+                for subject in np.unique(subjects[keep])
+            }
+    pooled = score(np.ones(datasets.size, dtype=bool))
+    if per_task:
+        return {**pooled, "per_task": per_dataset}
     return {
-        **score(np.ones(datasets.size, dtype=bool)),
+        **pooled,
         "per_dataset": per_dataset,
         "per_subject": per_subject,
     }
@@ -111,8 +125,10 @@ def real_motion_metrics(
         }
 
     if isinstance(config, BenchmarkV2Config):
-        datasets = np.array([result.run.dataset for result in results])
-        return _grouped_metrics(datasets, subjects, score)
+        datasets = np.array([_motion_group(result.run) for result in results])
+        return _grouped_metrics(
+            datasets, subjects, score, per_task=isinstance(config, BenchmarkV6Config)
+        )
 
     return {
         **score(np.ones(len(results), dtype=bool)),
@@ -134,7 +150,7 @@ def semi_simulated_metrics(
         assert isinstance(result.recording, ChromophoreMotionRecording)
         for injection in result.injected:
             samples.append(amplitude_samples(result.recording, injection, start))
-            datasets.append(result.run.dataset)
+            datasets.append(_motion_group(result.run))
             subjects.append(result.run.subject)
 
     def score(keep: np.ndarray) -> dict[str, dict[str, float | None]]:
@@ -156,14 +172,19 @@ def semi_simulated_metrics(
                 )
         return metrics
 
-    return _grouped_metrics(np.array(datasets), np.array(subjects), score)
+    return _grouped_metrics(
+        np.array(datasets), np.array(subjects), score,
+        per_task=isinstance(config, BenchmarkV6Config),
+    )
 
 
-def detection_metrics(results: list[MotionResult]) -> dict[str, object]:
+def detection_metrics(
+    results: list[MotionResult], *, per_task: bool = False,
+) -> dict[str, object]:
     """Pool channel and design t-statistics by dataset and overall."""
     by_dataset: dict[str, list[DetectionSamples]] = {}
     for result in results:
-        by_dataset.setdefault(result.run.dataset, []).extend(result.detection)
+        by_dataset.setdefault(_motion_group(result.run), []).extend(result.detection)
 
     def score(samples: list[DetectionSamples]) -> dict[str, dict[str, float | None]]:
         metrics: dict[str, dict[str, float | None]] = {"uncorrected": {}, "output": {}}
@@ -180,7 +201,35 @@ def detection_metrics(results: list[MotionResult]) -> dict[str, object]:
 
     return {
         **score([design for samples in by_dataset.values() for design in samples]),
-        "per_dataset": {name: score(samples) for name, samples in by_dataset.items()},
+        "per_task" if per_task else "per_dataset": {
+            name: score(samples) for name, samples in by_dataset.items()
+        },
+    }
+
+
+def natural_motion_metrics(
+    results: list[MotionResult], config: BenchmarkV6Config,
+) -> dict[str, object]:
+    """Pool motion, amplitude recovery, and detection overall and by task."""
+    motion = real_motion_metrics(results, config)
+    recovery = semi_simulated_metrics(results, config)
+    detection = detection_metrics(results, per_task=True)
+
+    def merge(*parts: ScorePair) -> ScorePair:
+        return {
+            label: {
+                key: value for part in parts for key, value in part[label].items()
+            }
+            for label in ("uncorrected", "output")
+        }
+
+    reports = motion, recovery, detection
+    by_task = [cast(dict[str, ScorePair], report["per_task"]) for report in reports]
+    return {
+        **merge(*(cast(ScorePair, report) for report in reports)),
+        "per_task": {
+            task: merge(*(part[task] for part in by_task)) for task in by_task[0]
+        },
     }
 
 

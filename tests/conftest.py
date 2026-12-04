@@ -136,3 +136,22 @@ def write_run() -> Callable[..., Path]:
         return path
 
     return write
+
+
+@pytest.fixture
+def add_gyro() -> Callable[..., None]:
+    def add(path: Path, *pulses: float) -> None:
+        with h5py.File(path, "r+") as file:
+            duration = file["nirs/data1/time"][-1]
+            time = np.arange(0, duration + 0.05, 0.05)
+            for index, axis in enumerate("xyz", start=1):
+                aux = file.create_group(f"nirs/aux{index}")
+                aux["name"] = f"gyroscope_1_{axis}"
+                aux["time"] = time
+                values = np.full(time.size, 40.0)
+                if axis == "x":
+                    for pulse in pulses:
+                        values[np.isclose(time, pulse)] += 10
+                aux["dataTimeSeries"] = values
+
+    return add

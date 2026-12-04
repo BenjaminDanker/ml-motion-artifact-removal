@@ -57,6 +57,8 @@ significant change from the previous version.
 | `mcunet_v1_channel-attention` | A windowed U-Net with two transformer layers across channels at each bottleneck time step |
 | `mcunet_v2_channel-attention-dense` | The channel-attention U-Net with dense shared motion and the 72,000-step schedule |
 | `mcunet_v3_channel-attention-dense-gated` | The mcunet v2 checkpoint with low-pass filtering and motion gating |
+| `mcunet_v4_channel-attention-imu-clean` | The mcunet v2 recipe with three background datasets and IMU-filtered rest stretches |
+| `mcunet_v5_channel-attention-imu-clean-gated` | The mcunet v4 checkpoint with low-pass filtering and motion gating |
 | `transformer_v1_patch-encoder` | A bidirectional encoder trained from scratch on overlapping time patches |
 | `transformer_v2_patch-encoder-gated` | The transformer v1 checkpoint with low-pass filtering and motion gating |
 | `transformer_v3_gpt2-frozen` | The first six layers of text-pretrained GPT-2 small with causal attention and frozen attention and feed-forward weights |
@@ -76,22 +78,31 @@ single-dataset versions keep the original ds007420 subject split.
 
 ## Data and commands
 
-Place the OpenNeuro datasets under `data/raw/`. A dataset directory can be a
-symlink. Keep the BIDS subject directories and event sidecars together.
+Place the datasets under `data/raw/`. A dataset directory can be a symlink.
+Keep the BIDS subject directories and any event sidecars together.
 
 | Dataset directory | Inputs | Used for |
 | --- | --- | --- |
 | `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and all benchmarks |
-| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Two-dataset training background and v2–v4 simulation |
-| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2–v4 |
+| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Training background and v2–v6 simulation |
+| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2–v6 |
+| `rest_movie_working_memory/sub-<N>/nirs/` | Two `task-RS` and two movie runs (`task-M1CC1` and `task-M2HO1`) per subject, with gyroscopes and stimuli embedded in the SNIRF files | Resting background for the IMU-clean versions and held-out rest and movies for v6 |
 
 ds007420 uses the first embedded stimulus as the rest block when present and
 the full run otherwise. ds006377 uses the interval between its first two
 chronological event onsets and reports how many runs it skips for missing markers.
 The ds005929 reader removes empty landmarks in a temporary copy and corrects
-the optode positions from centimetres to millimetres. Both new dataset readers
+the optode positions from centimetres to millimetres. The ds005929 and ds006377 readers
 interpret the sample times as seconds where the export labels the time unit
 `unknown`.
+
+The rest and movie dataset contains NIRx recordings from 16 subjects, at
+760/850 nm and 10.17 Hz. It uses the embedded `Rest` stimulus to select each
+900-second resting block and keeps the whole recording for each movie. Movie
+run numbers give the viewing order. The seeded subject split (seed 44) reserves
+four subjects for testing and allocates the other 12 to training and validation
+(11 and one, respectively). Preparation skips rest runs without a `Rest`
+marker.
 
 Each run needs two wavelengths and 3D optode positions. Default background
 preprocessing expects a sampling rate above 4 Hz and enough samples for a
@@ -126,7 +137,8 @@ that have their own training settings. It also accepts classical methods,
 the identity baseline, and `unet_v4_windowed`.
 `evaluate`, `compare`, and `all` default to `benchmark_v3`. Pass
 `--benchmark benchmark_v4` for broader simulated motion and the semi-simulated
-response recovery test. `benchmark_v5` adds response detection in real motion.
+response recovery test. `benchmark_v5` adds response detection in real motion
+and `benchmark_v6` adds a gyroscope-marked natural motion test.
 `benchmark_v1` and `benchmark_v2` are also selectable.
 Learned versions need a checkpoint trained at the benchmark sampling rate
 from the current prepared split. `all` runs preparation and evaluation, with
@@ -309,6 +321,16 @@ and cosine decay. `unet_v18` attends across time at the U-Net bottleneck.
 16 channels with shared motion. Each trained version has a gated twin that
 reuses its checkpoint with the v17 filter and motion gate.
 
+`mcunet_v4_channel-attention-imu-clean` uses the mcunet v2 training settings
+and adds `rest_movie_working_memory` to its background datasets.
+`imu_clean_background=True` removes samples within three seconds of the
+dilated IMU mask in any background recording with a usable gyroscope. Each
+remaining stretch of at least one training crop (512 samples for mcunet v4)
+gets its own run number for crop sampling. Preparation reports the seconds
+removed per dataset, including discarded short stretches. The option defaults
+to off. The gated `mcunet_v5_channel-attention-imu-clean-gated` reuses the v4
+checkpoint. Both versions are registered.
+
 The patch models embed overlapping 16-sample patches every eight samples.
 A transposed convolution reconstructs the HbO and HbR artifacts at the
 original length. `transformer_v1` trains a six-layer bidirectional encoder
@@ -354,7 +376,7 @@ passes. Correction stops when there are no usable motion samples for PCA.
 The corrected optical density is converted back to HbO and HbR.
 
 These baselines, both `*_v7_hbo-hbr` versions, and `mcunet_v1` require
-HbR. Evaluate them with `benchmark_v3`, `benchmark_v4`, or `benchmark_v5`.
+HbR. Evaluate them with `benchmark_v3` or later.
 
 ## Live (streaming) evaluation
 
@@ -522,6 +544,27 @@ is the fraction of positives above the 95th percentile of the negatives, the
 threshold for 5% false alarms. Higher is better for both scores. The comparison
 reports them for each dataset and after pooling all channel and design fits.
 
+## benchmark_v6
+
+V6 reuses v5's inputs and scores and adds a `natural_motion` part. It uses
+the two resting blocks and two full movies from each of the four held-out
+subjects in `rest_movie_working_memory` (16 runs).
+
+Each gyroscope axis is interpolated from its own timestamps to the fNIRS
+clock. The three axes are median-centered, and movement is marked where the
+magnitude of any gyroscope exceeds 5 degrees per second, or four times that
+sensor's median magnitude in the run if higher (some sensors are noisy). The
+mask includes
+one second on either side of those samples. Quiet samples are more than
+three seconds from the resulting mask. The motion power and quiet-stretch
+correlation scores use the same channel metrics as the induced-motion test.
+Runs with an empty movement mask contribute to the quiet-stretch measure.
+
+The natural-motion runs also receive the v4 amplitude-recovery and v5
+detection tests using separate seeded designs for each. The report and
+comparison show pooled scores and separate results for rest and movie.
+Output HbR scores appear for methods that return HbR.
+
 ## Outputs
 
 - `data/processed/hbo/<dataset-dir-name>-<preprocessing-id>.npz` contains
@@ -564,6 +607,10 @@ reports them for each dataset and after pooling all channel and design fits.
   V5 also saves positive and negative detection t-statistics, signed so higher
   values indicate a response, under `run_<N>_detection_<D>_*` in
   `denoised_motion_benchmark_v5.npz`. The run and design indices are zero-based.
+  V6 saves the natural-motion runs in `denoised_natural_motion_benchmark_v6.npz`.
+  The archive includes task labels, `run_<N>_imu_movement` and
+  `run_<N>_imu_quiet` masks, and the response designs, predictions, and
+  detection t-statistics.
 - `results/<version>/` contains `preparation.json`, `evaluation_<benchmark>.json`,
   `example_denoising_<benchmark>.png`, and `example_real_motion_<benchmark>.png`.
   Fixed-pair preparation also saves `example_simulated_run.png`. Versions that

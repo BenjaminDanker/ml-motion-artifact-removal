@@ -11,20 +11,24 @@ import pytest
 import main as cli
 from benchmark import simulated
 from benchmark.detection import detection_scores
+from benchmark.inputs import input_id
 from benchmark.motion import ChromophoreMotionRecording, MotionRun
-from benchmark.semi_simulated import ResponseDesign, response_designs
+from benchmark.motion_metrics import motion_indicators, summarize_motion
+from benchmark.natural_motion import find_natural_motion_runs
+from benchmark.semi_simulated import ResponseDesign, detection_designs, response_designs
 from benchmark.settings import (
     BENCHMARK_V1,
     BENCHMARK_V2,
     BENCHMARK_V3,
     BENCHMARK_V4,
     BENCHMARK_V5,
+    BENCHMARK_V6,
     BENCHMARKS,
     BenchmarkConfig,
     BenchmarkV5Config,
 )
 from config import PreprocessingConfig
-from datasets import ds005929, ds006377, ds007420
+from datasets import ds005929, ds006377, ds007420, rest_movie_working_memory
 from datasets.bids import events_path
 from methods.base import Denoiser, Version
 from pipelines import compare_evaluations, evaluate_denoiser
@@ -250,7 +254,7 @@ def test_two_chromophore_baselines_evaluate_on_shared_v3_inputs(
 
 
 def test_benchmark_v4_draws_shared_block_designs_by_run() -> None:
-    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 6))
+    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 7))
     assert BENCHMARK_V4.simulation is BROAD_MOTION
     config = replace(BENCHMARK_V4, sampling_rate_hz=8)
     run = MotionRun(171, 1, Path("motion.snirf"), Path("motion_events.tsv"))
@@ -459,6 +463,111 @@ def test_benchmark_v5_detects_injected_responses(
         assert f"{chromophore} responses detected at 5% false alarms" in first_header
 
 
+def test_v6_scores_natural_motion_without_changing_inherited_results(
+    benchmark_inputs: tuple[Version, int, Path],
+    write_run: Callable[..., Path],
+    add_gyro: Callable[..., None],
+) -> None:
+    version, subject, _ = benchmark_inputs
+    paths = version.preparation.paths
+    config = replace(BENCHMARK_V6, paths=paths, subjects=(subject,), sampling_rate_hz=8)
+    root = paths.dataset_root(rest_movie_working_memory.NAME)
+    for subject in range(1, 17):
+        (root / f"sub-{subject}/nirs").mkdir(parents=True)
+    held_out = config.test_subjects(rest_movie_working_memory.NAME, root)
+    for subject in held_out:
+        for task, run in (("RS", 1), ("RS", 2), ("M2HO1", 1), ("M1CC1", 2)):
+            path = write_run(
+                root / f"sub-{subject}/nirs/sub-{subject}_task-{task}_run-{run}_nirs.snirf",
+                bad_outside_rest=False,
+            )
+            add_gyro(path, *((12,) if task == "RS" else ()))
+
+    sources = find_natural_motion_runs(config)
+    assert len(sources) == 16
+    assert {run.subject for run in sources} == set(held_out)
+    assert next(run for run in sources if run.task == "movie").run == 1
+    rest, movie = sources[0], sources[8]
+    shape = (2, 350)
+    recovery = next(response_designs(rest, shape, config))
+    np.testing.assert_array_equal(
+        recovery.onsets_sec, next(response_designs(rest, shape, config)).onsets_sec
+    )
+    assert not np.array_equal(
+        recovery.onsets_sec, next(detection_designs(rest, shape, config)).onsets_sec
+    )
+    assert not np.array_equal(
+        recovery.onsets_sec, next(response_designs(movie, shape, config)).onsets_sec
+    )
+
+    evaluate_denoiser.main(version, config.v5_config())
+    evaluate_denoiser.main(version, config)
+    v5, v6 = (
+        json.loads((version.results_dir / f"evaluation_benchmark_v{number}.json").read_text())
+        for number in (5, 6)
+    )
+    scores = v6["metrics"].pop("natural_motion")
+    assert v6["metrics"] == v5["metrics"]
+    fingerprint = v6["benchmark_inputs"].pop("natural_motion")
+    assert v6["benchmark_inputs"] == v5["benchmark_inputs"]
+    assert fingerprint == input_id(
+        config, (run.recording_path for run in sources), rest_movie_working_memory.NAME
+    )
+    assert len(v6["dataset"]["natural_motion_runs"]) == 16
+    assert set(scores["per_task"]) == {"rest", "movie"}
+    assert scores["per_task"]["movie"]["output"]["motion_left_in"] is None
+    assert scores["per_task"]["movie"]["output"]["clean_stretches_kept_r"] == pytest.approx(1)
+
+    archive = version.processed_dir / "denoised_natural_motion_benchmark_v6.npz"
+    with np.load(archive) as arrays:
+        start = config.skip_leading_samples
+        motion = []
+        positive, negative = [], []
+        for index, task in enumerate(arrays["tasks"]):
+            prefix = f"run_{index}"
+            time = arrays[f"{prefix}_time"]
+            movement = arrays[f"{prefix}_imu_movement"]
+            quiet = arrays[f"{prefix}_imu_quiet"]
+            if task == "rest":
+                absolute = time + 2.125
+                np.testing.assert_array_equal(movement, (absolute >= 11) & (absolute <= 13))
+                np.testing.assert_array_equal(quiet, (absolute < 8) | (absolute > 16))
+                assert time.size == 223
+            else:
+                assert not movement.any() and quiet.all()
+                assert time.size == 272
+            motion.append(motion_indicators(
+                arrays[f"{prefix}_denoised"][:, start:],
+                arrays[f"{prefix}_reference"][:, start:], movement[start:], quiet[start:],
+            ))
+            for design in range(3):
+                key = f"{prefix}_detection_{design}_output_hbo"
+                positive.extend(arrays[f"{key}_positive_t_statistics"])
+                negative.extend(arrays[f"{key}_negative_t_statistics"])
+        for key, value in summarize_motion(np.concatenate(motion)).items():
+            assert scores["output"][key] == value
+        for key, value in detection_scores(np.array(positive), np.array(negative)).items():
+            assert scores["output"][f"hbo_{key}"] == value
+    assert scores["output"]["hbo_amplitude_error_percent"] == (
+        scores["uncorrected"]["hbo_amplitude_error_percent"]
+    )
+    assert scores["output"]["hbr_amplitude_error_percent"] is None
+    assert scores["output"]["hbr_auc"] is None
+    assert scores["uncorrected"]["hbr_auc"] is not None
+
+    compare_evaluations.main(results_root=paths.results_root, benchmark=config.name)
+    table = (paths.results_root / "comparison_benchmark_v6.md").read_text()
+    header = table.splitlines()[2]
+    assert header.index("HbR response detection in real motion") < header.index(
+        "Natural motion left in, IMU-marked"
+    )
+    for task in ("rest", "movie"):
+        assert f"## Natural motion · {task}" in table
+    for chromophore in ("HbO", "HbR"):
+        assert f"{chromophore} response added to natural motion" in header
+        assert f"{chromophore} response detection in natural motion, ROC AUC" in header
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     ([], "benchmark_v3"),
     (["--benchmark", "benchmark_v1"], "benchmark_v1"),
@@ -466,6 +575,7 @@ def test_benchmark_v5_detects_injected_responses(
     (["--benchmark", "benchmark_v3"], "benchmark_v3"),
     (["--benchmark", "benchmark_v4"], "benchmark_v4"),
     (["--benchmark", "benchmark_v5"], "benchmark_v5"),
+    (["--benchmark", "benchmark_v6"], "benchmark_v6"),
 ])
 def test_evaluate_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, options: list[str], expected: str,

@@ -1,5 +1,6 @@
 """Load resting-state runs and align them on a shared time grid."""
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -8,7 +9,7 @@ from time import perf_counter
 import numpy as np
 
 from config import PreprocessingConfig
-from datasets import ds006377, ds007420
+from datasets import ds006377, ds007420, rest_movie_working_memory
 from datasets.bids import RunPath, events_path
 from preprocessing.hbo_conversion import convert_run_to_hemoglobin
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
@@ -37,6 +38,8 @@ def rest_run_paths(
         return ds007420.rest_runs(root, subjects, config.run_file_pattern)
     if dataset == ds006377.NAME:
         return ds006377.rest_runs(root, subjects)
+    if dataset == rest_movie_working_memory.NAME:
+        return rest_movie_working_memory.rest_runs(root, subjects)
     raise ValueError(f"Unknown resting dataset {dataset!r}.")
 
 
@@ -119,10 +122,15 @@ def load_resting_state_runs(
 ) -> list[RestingRun]:
     """Convert runs and resample on a shared or per-run time grid."""
     paths = rest_run_paths(dataset, raw_data_dir, config, subjects)
+    block_reader = ds007420.rest_block
     if dataset == ds006377.NAME:
         blocks = ds006377.rest_blocks(paths)
         paths = [(subject, run, path) for subject, run, path in paths if path in blocks]
         reader = ds006377.read_recording
+    elif dataset == rest_movie_working_memory.NAME:
+        blocks = {}
+        reader = rest_movie_working_memory.read_recording
+        block_reader = rest_movie_working_memory.rest_block
     else:
         blocks = {}
         reader = None
@@ -130,9 +138,16 @@ def load_resting_state_runs(
     runs = []
     for subject, run, path in paths:
         start = perf_counter()
-        converted = convert_run_to_hemoglobin(
-            path, config, rest_block_sec=blocks.get(path), reader=reader
-        )
+        try:
+            converted = convert_run_to_hemoglobin(
+                path, config, rest_block_sec=blocks.get(path), reader=reader,
+                rest_block_reader=block_reader,
+            )
+        except rest_movie_working_memory.MissingRestBlockError:
+            warnings.warn(
+                f"Missing Rest stimulus in {path}; skipping run.", stacklevel=2
+            )
+            continue
         if conversion_seconds is not None:
             conversion_seconds[subject, run] = perf_counter() - start
         if converted is not None:

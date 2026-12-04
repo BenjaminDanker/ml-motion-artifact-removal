@@ -104,13 +104,16 @@ def convert_run_to_hemoglobin(
     run_path: Path, config: PreprocessingConfig = PreprocessingConfig(),
     *, rest_block_sec: tuple[float, float] | None = None,
     reader: Callable[[Path], Recording] | None = None,
+    rest_block_reader: Callable[[Recording], tuple[float, float] | None] = (
+        ds007420.rest_block
+    ),
 ) -> HemoglobinRecording | None:
     """Return both chromophores from the selected rest block."""
     recording, amplitudes = _load_amplitudes(run_path, reader)
     time = amplitudes.time.to_numpy()
     time_unit = units.Unit(recording.meta_data["TimeUnit"])
     if rest_block_sec is None:
-        block = ds007420.rest_block(recording)
+        block = rest_block_reader(recording)
     else:
         time = ((time - time[0]) * time_unit).m_as("s") if time.size else time
         time_unit = units.s
