@@ -3,11 +3,24 @@
 from collections.abc import Iterable
 
 from methods.base import Version
+from methods.sensor_checked import TWIN_SUFFIX
 from methods.sequence import SequenceVersion
 
 
-def main(versions: Iterable[Version]) -> None:
+def main(versions: Iterable[Version], *, twins: bool = False) -> None:
     """List versions without loading models or recordings."""
+    if twins:
+        by_steps = sorted(
+            (-version.training.num_steps, version.name)
+            for version in versions
+            if isinstance(version, SequenceVersion)
+            and version.trainable
+            and version.training is not None
+            and version.name.endswith(TWIN_SUFFIX)
+        )
+        for _, name in by_steps:
+            print(name)
+        return
     for version in versions:
         results_dir = version.results_dir
         training_data = version.training_data_file

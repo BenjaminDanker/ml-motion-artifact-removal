@@ -78,6 +78,29 @@ All versions use the same resting HbO preprocessing. The published
 single-dataset versions keep the original ds007420 subject split.
 `lstm_v1_last-sample` trains on fixed pairs from the original simulation.
 
+### Sensor-checked twins
+
+Append `-sc` to a background-crop version's full name to use its sensor-checked
+twin. Twins use the same background as `mcunet_v6_channel-attention-sensor-checked`
+with `ds007420`, `ds006377`, and `rest_movie_working_memory`,
+`imu_clean_background=True`, and `imu_require_sensor=True`. All twins use
+multi-dataset crop sampling. Datasets are sampled equally by default. If a
+recipe specifies weights, its datasets keep their weights and each added
+dataset receives their mean. Training and inference settings are inherited.
+
+Windowed and gated variants use their source's `-sc` checkpoint. For example,
+`unet_v17_hbo-hbr-dense-gated-sc` uses `unet_v16_hbo-hbr-dense-sc`.
+Each twin has its own `results/<name>/` and `data/processed/<name>/`.
+`uv run main.py list` includes these versions. Use
+`uv run main.py list --twins` for the trainable twin names, one per line, in
+descending order of training steps.
+
+- `lstm_v1_last-sample` trains on fixed pre-simulated pairs.
+- `mcunet_v2` and its gated `mcunet_v3` already have sensor-checked counterparts in `mcunet_v6` and `mcunet_v7`.
+- `mcunet_v4` and `mcunet_v5` already use IMU-cleaned data from all three datasets, with sensor-required counterparts in `mcunet_v6` and `mcunet_v7`.
+- `mcunet_v6` and `mcunet_v7` already use the sensor-checked background and checkpoint.
+- `tddr`, `splinesg`, `wavelet`, `cbsi`, `pca`, and `none` require no training.
+
 ## Data and commands
 
 Place the datasets under `data/raw/`. A dataset directory can be a symlink.

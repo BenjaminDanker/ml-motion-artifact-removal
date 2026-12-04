@@ -20,9 +20,13 @@ from methods.sequence import SequenceVersion
 from pipelines.reporting import write_report
 from simulation.run import BROAD_MOTION, RunSimulationConfig
 
+ORIGINAL_VERSIONS = tuple(
+    version for version in REGISTRY.versions() if not version.name.endswith("-sc")
+)
+
 
 def test_registry_contains_versions_with_the_same_background_preprocessing() -> None:
-    versions = REGISTRY.versions()
+    versions = ORIGINAL_VERSIONS
     assert {version.name: version.trainable for version in versions} == {
         "lstm_v1_last-sample": True,
         "lstm_v2_bidirectional-60s": True,
@@ -109,7 +113,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
     }
     assert {
         version.name: (version.output_low_pass_hz, version.motion_gate)
-        for version in REGISTRY.versions()
+        for version in ORIGINAL_VERSIONS
         if isinstance(version, SequenceVersion)
         and (version.output_low_pass_hz is not None or version.motion_gate is not None)
     } == dict.fromkeys(enabled, (0.5, 1.0))
@@ -117,7 +121,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
 
 def test_existing_version_report_settings(tmp_path: Path) -> None:
     snapshot = {}
-    for version in REGISTRY.versions():
+    for version in ORIGINAL_VERSIONS:
         if isinstance(version, SequenceVersion) and version.imu_require_sensor:
             continue
         if isinstance(version.training, LSTMTrainingConfig):
@@ -177,7 +181,7 @@ def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
     assert dense == replace(broad, name=dense.name, run_simulation=dense_training)
     assert {
         version.name: version.run_simulation
-        for version in REGISTRY.versions()
+        for version in ORIGINAL_VERSIONS
         if isinstance(version, SequenceVersion) and version.run_simulation is not None
     } == {
         "unet_v14_hbo-hbr-broad": broad_training,

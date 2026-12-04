@@ -30,6 +30,10 @@ def main() -> None:
         help="block duration for live evaluation (default 1 second)",
     )
     parser.add_argument(
+        "--twins", action="store_true",
+        help="list trainable sensor-checked twins by training steps",
+    )
+    parser.add_argument(
         "version",
         metavar="VERSION",
         nargs="?",
@@ -59,6 +63,8 @@ def main() -> None:
         parser.error("--lookahead and --hop are only supported by evaluate")
     if args.hop is not None and args.lookahead is None:
         parser.error("--hop requires --lookahead")
+    if args.twins and stage != "list":
+        parser.error("--twins is only supported by list")
     if stage == "list" and args.version is not None:
         parser.error("list does not accept a VERSION or paths")
     if stage not in ("denoise", "compare") and args.extra:
@@ -76,7 +82,7 @@ def main() -> None:
     if stage == "list":
         from pipelines import list_versions
 
-        list_versions.main(REGISTRY.versions())
+        list_versions.main(REGISTRY.versions(), twins=args.twins)
         return
     if stage == "compare":
         from pipelines import compare_evaluations
