@@ -4,9 +4,11 @@ from dataclasses import replace
 import pytest
 
 import main as cli
+from config import SequenceTrainingConfig
 from methods.registry import REGISTRY
 from methods.sensor_checked import sensor_checked_twins
 from methods.sequence import SequenceVersion
+from pipelines import train_denoiser
 
 DATASETS = ("ds007420", "ds006377", "rest_movie_working_memory")
 SKIPPED = {
@@ -41,9 +43,14 @@ def test_sensor_checked_twins_keep_their_original_recipes() -> None:
         assert isinstance(twin, SequenceVersion)
         assert original.background_weights is None
         source = original.checkpoint_source
+        training = original.training
+        if training is not None:
+            assert not training.step_seeded_batches
+            training = replace(training, step_seeded_batches=True)
         assert twin == replace(
             original,
             name=name,
+            training=training,
             checkpoint_source=f"{source}-sc" if source else None,
             background_datasets=DATASETS,
             legacy_background=False,
@@ -58,6 +65,8 @@ def test_sensor_checked_twins_keep_their_original_recipes() -> None:
         assert twin.data_split_file.parent == twin.processed_dir
         checkpoint = versions[f"{source}-sc"] if source else twin
         assert checkpoint.trainable
+        assert isinstance(checkpoint.training, SequenceTrainingConfig)
+        assert checkpoint.training.step_seeded_batches
         assert twin.checkpoint_file == checkpoint.results_dir / "model.pt"
 
 
@@ -123,3 +132,36 @@ def test_list_twins_prints_only_trainable_names_in_training_order(
     assert set(names) == steps_by_name.keys()
     steps = [steps_by_name[name] for name in names]
     assert steps == sorted(steps, reverse=True)
+
+
+@pytest.mark.parametrize(("name", "workers", "error"), [
+    ("lstm_v1", "1", "step_seeded_batches"),
+    ("unet_v1", "1", "step_seeded_batches"),
+    ("unet_v1", "0", "step_seeded_batches"),
+    ("mcunet_v7", "1", "step_seeded_batches"),
+    ("mcunet_v6", "-1", "nonnegative"),
+])
+def test_train_cli_rejects_unsupported_workers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    name: str, workers: str, error: str,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["main.py", "train", name, "--workers", workers])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err
+
+
+def test_train_cli_passes_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    received: list[int] = []
+
+    def train(version: SequenceVersion, *, workers: int) -> None:
+        assert version is REGISTRY.lookup("mcunet_v6")
+        received.append(workers)
+
+    monkeypatch.setattr(
+        sys, "argv", ["main.py", "train", "mcunet_v6", "--workers", "3"]
+    )
+    monkeypatch.setattr(train_denoiser, "main", train)
+    cli.main()
+    assert received == [3]

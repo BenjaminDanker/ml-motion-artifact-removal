@@ -119,16 +119,31 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
 def input_id(
     config: BenchmarkConfig, paths: Iterable[Path], dataset: str = ds007420.NAME
 ) -> str:
-    """Fingerprint settings and raw-file metadata like the HbO cache."""
+    """Fingerprint settings and raw inputs in the supplied order."""
     root = config.paths.dataset_root(dataset)
-    files = file_manifest(root, paths)
     settings = benchmark_settings(config)
     settings.pop("paths")
+    files: list[tuple[str, str]] | list[tuple[str, int, int]]
+    if isinstance(config, BenchmarkV7Config):
+        root_id = dataset
+        files = _content_manifest(root, paths)
+    else:
+        root_id = str(root.resolve())
+        files = file_manifest(root, paths)
     manifest = json.dumps(
-        [str(root.resolve()), settings, files, _simulation_code_digest(config)],
+        [root_id, settings, files, _simulation_code_digest(config)],
         sort_keys=True,
     )
     return hashlib.sha256(manifest.encode()).hexdigest()[:12]
+
+
+def _content_manifest(root: Path, paths: Iterable[Path]) -> list[tuple[str, str]]:
+    files = []
+    for path in paths:
+        with path.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        files.append((path.relative_to(root).as_posix(), digest))
+    return files
 
 
 def grouped_input_id(

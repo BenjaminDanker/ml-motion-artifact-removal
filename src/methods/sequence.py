@@ -121,7 +121,8 @@ class SequenceVersion(Version):
         }
 
     def train(
-        self, data: TrainingPairs | Background, split: PreparedSplit
+        self, data: TrainingPairs | Background, split: PreparedSplit, *,
+        workers: int = 0,
     ) -> TrainingResult:
         """Fit the sequence model on randomized crops of the background."""
         if not self.trainable or self.training is None:
@@ -148,4 +149,5 @@ class SequenceVersion(Version):
             artifact_banks={name: bank for name, (bank, _) in banks.items()},
             artifact_bank_fraction=fraction,
             run_simulation=self.run_simulation,
+            workers=workers,
         )

@@ -371,7 +371,7 @@ def main(
         natural_runs = find_natural_motion_runs(natural_config)
         dataset = NaturalMotionRun.dataset
         benchmark_inputs["natural_motion"] = input_id(
-            natural_config, (run.recording_path for run in natural_runs), dataset
+            config, (run.recording_path for run in natural_runs), dataset
         )
         for run in natural_runs:
             result, elapsed = _evaluate_natural_motion(

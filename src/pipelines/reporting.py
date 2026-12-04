@@ -43,9 +43,12 @@ def write_report(version: Version, stage: str, report: dict[str, object]) -> Non
         if simulation and simulation["artifact_rate_scale_range"] == (1.0, 1.0):
             simulation.pop("artifact_rate_scale_range")
         training = settings["training"]
-        if training is not None and training["cosine_warmup_steps"] is None:
-            training.pop("cosine_warmup_steps")
-            training.pop("cosine_min_learning_rate")
+        if training is not None:
+            if not training["step_seeded_batches"]:
+                training.pop("step_seeded_batches")
+            if training["cosine_warmup_steps"] is None:
+                training.pop("cosine_warmup_steps")
+                training.pop("cosine_min_learning_rate")
     name = settings.pop("name")
     family = settings.pop("family")
     head = _git_output("rev-parse", "HEAD")

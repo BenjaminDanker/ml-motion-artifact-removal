@@ -1,6 +1,8 @@
 from collections.abc import Callable
 from dataclasses import replace
+from os import utime
 from pathlib import Path
+from shutil import copyfile, copytree
 
 import numpy as np
 
@@ -11,10 +13,32 @@ from benchmark.simulated import (
     load_simulated_benchmark,
     simulated_sensor_checks,
 )
+from config import PathsConfig
 from datasets import ds006377, ds007420
 from datasets.bids import events_path
 from methods.base import Version
 from preprocessing.dataset_loading import load_resting_state_runs
+
+
+def test_v7_input_id_uses_relative_paths_and_file_contents(tmp_path: Path) -> None:
+    first = tmp_path / "first/data/raw" / ds007420.NAME
+    second = tmp_path / "second/data/raw" / ds007420.NAME
+    names = ["sub-171/nirs/motion.snirf", "sub-171/nirs/motion_events.tsv"]
+    (first / names[0]).parent.mkdir(parents=True)
+    (first / names[0]).write_bytes(b"recording")
+    (first / names[1]).write_bytes(b"onset\n12\n")
+    copytree(first, second, copy_function=copyfile)
+    utime(second / names[0], ns=(0, 0))
+    assert (first / names[0]).stat().st_mtime_ns != 0
+    assert (second / names[0]).stat().st_mtime_ns == 0
+
+    original = replace(BENCHMARK_V7, paths=PathsConfig(raw_data_dir=first))
+    copied = replace(BENCHMARK_V7, paths=PathsConfig(raw_data_dir=second))
+    expected = input_id(original, (first / name for name in names))
+    paths = [second / name for name in names]
+    assert input_id(copied, paths) == expected
+    paths[1].write_bytes(b"onset\n13\n")
+    assert input_id(copied, paths) != expected
 
 
 def test_v7_simulates_only_sensor_checked_stretches(

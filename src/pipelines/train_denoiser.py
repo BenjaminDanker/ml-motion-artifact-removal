@@ -5,13 +5,32 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from methods.base import Version
+from methods.sequence import SequenceVersion
 
 if TYPE_CHECKING:
     from benchmark.settings import BenchmarkConfig
 
 
-def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
+def check_workers(version: Version, workers: int) -> None:
+    """Reject a worker count the version cannot use."""
+    if workers < 0:
+        raise ValueError("--workers must be nonnegative.")
+    if (
+        not isinstance(version, SequenceVersion) or not version.trainable
+        or version.training is None or not version.training.step_seeded_batches
+    ):
+        raise ValueError(
+            "--workers requires a trainable version with step_seeded_batches."
+        )
+
+
+def main(
+    version: Version, benchmark: BenchmarkConfig | None = None, *,
+    workers: int | None = None,
+) -> None:
     """Fit versions that train their own weights."""
+    if workers is not None:
+        check_workers(version, workers)
     if (source := version.checkpoint_source) is not None:
         print(f"{version.name}: reuses the {source} checkpoint.")
         return
@@ -34,7 +53,11 @@ def main(version: Version, benchmark: BenchmarkConfig | None = None) -> None:
     data, split = load_prepared_data(version)
     benchmark = benchmark or (BENCHMARK_V2 if isinstance(split, dict) else BENCHMARK_V1)
     check_prepared_split(version, split, benchmark)
-    result = version.train(data, split)
+    if workers is None:
+        result = version.train(data, split)
+    else:
+        assert isinstance(version, SequenceVersion)
+        result = version.train(data, split, workers=workers)
     if isinstance(data, RaggedBackground) and isinstance(split, dict):
         lengths = np.diff(data.offsets)
         sizes = {}

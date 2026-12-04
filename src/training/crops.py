@@ -6,6 +6,21 @@ from training.background import RaggedBackground
 from training.splits import DatasetSplits
 
 
+def sample_crops(
+    background: np.ndarray,
+    rows: np.ndarray,
+    crop_length: int,
+    batch_size: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw random complete crops with replacement from the supplied rows."""
+    chosen = rng.choice(rows, size=batch_size)
+    stops = background.shape[1] - crop_length + 1
+    starts = rng.integers(0, stops, size=batch_size)
+    samples = starts[:, None] + np.arange(crop_length)
+    return background[chosen[:, None], samples]
+
+
 def _dataset_weights(
     splits: DatasetSplits, weights: tuple[float, ...] | None
 ) -> np.ndarray:

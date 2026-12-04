@@ -316,7 +316,7 @@ def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
     write_run: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from training import sequence
+    from training import sequence_batches
 
     version = replace(
         sequence_inputs, name="lstm_v4_real-artifacts",
@@ -365,7 +365,7 @@ def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
     assert other_report["artifact_banks"] == reports
 
     calls = []
-    simulate = sequence.simulate_with_artifact_bank
+    simulate = sequence_batches.simulate_with_artifact_bank
 
     def track(
         background: np.ndarray, rate: float, rng: np.random.Generator,
@@ -375,7 +375,7 @@ def test_real_artifact_prepare_train_evaluate_uses_disjoint_cached_banks(
         calls.append((bank.subjects, rng, fraction))
         return simulate(background, rate, rng, config, bank=bank, fraction=fraction)
 
-    monkeypatch.setattr(sequence, "simulate_with_artifact_bank", track)
+    monkeypatch.setattr(sequence_batches, "simulate_with_artifact_bank", track)
     threads = torch.get_num_threads()
     torch.set_num_threads(1)
     try:

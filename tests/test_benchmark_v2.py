@@ -3,6 +3,7 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from shutil import copyfile, copytree
 
 import h5py
 import numpy as np
@@ -588,6 +589,7 @@ def test_v6_scores_natural_motion_without_changing_inherited_results(
 def test_v7_combines_motion_masks_and_labels_comparison_columns(
     natural_benchmark_inputs: tuple[Version, BenchmarkV6Config],
     add_gyro: Callable[..., None],
+    tmp_path: Path,
 ) -> None:
     version, v6 = natural_benchmark_inputs
     config = replace(
@@ -641,15 +643,34 @@ def test_v7_combines_motion_masks_and_labels_comparison_columns(
         assert v7_report["metrics"][part]["per_dataset"][ds005929.NAME] == (
             v6_report["metrics"][part]["per_dataset"][ds005929.NAME]
         )
-    assert v7_report["benchmark_inputs"]["natural_motion"] == (
-        v6_report["benchmark_inputs"]["natural_motion"]
-    )
     sensor_checks = v7_report["dataset"]["sensor_checks"]
     assert set(sensor_checks["simulated"]) == {ds007420.NAME, ds006377.NAME}
     assert sensor_checks["real_motion"][ds007420.NAME]["extra_movement_seconds"] == (
         np.count_nonzero(extra) / 8
     )
     assert v7_report["dataset"]["motion_runs"][0]["imu_available"]
+
+    copied_paths = replace(
+        config.paths, raw_data_dir=tmp_path / "copied/raw",
+        processed_root=tmp_path / "copied/processed",
+    )
+    for dataset in (
+        ds007420.NAME, ds006377.NAME, ds005929.NAME, rest_movie_working_memory.NAME,
+    ):
+        copytree(
+            config.paths.dataset_root(dataset), copied_paths.dataset_root(dataset),
+            copy_function=copyfile,
+        )
+    copied_version = replace(
+        version, name=f"{version.name}-copied",
+        preparation=replace(version.preparation, paths=copied_paths),
+    )
+    evaluate_denoiser.main(copied_version, replace(config, paths=copied_paths))
+    copied_report = json.loads(
+        (copied_version.results_dir / "evaluation_benchmark_v7.json").read_text()
+    )
+    assert copied_report["benchmark_inputs"] == v7_report["benchmark_inputs"]
+    assert copied_report["metrics"] == v7_report["metrics"]
 
     headers = []
     for item in (v6, config):

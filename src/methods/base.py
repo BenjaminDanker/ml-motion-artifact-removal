@@ -90,6 +90,7 @@ class TrainingResult(TypedDict):
     device: str
     losses: dict[str, list[float]]
     timings: dict[str, float | list[float]]
+    workers: NotRequired[int]
     steps: NotRequired[list[int]]
     best_step: NotRequired[int]
     skipped_runs: NotRequired[dict[str, dict[str, int]]]

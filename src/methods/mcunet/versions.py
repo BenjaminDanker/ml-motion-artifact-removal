@@ -36,9 +36,11 @@ CHANNEL_ATTENTION = ChannelAttentionUNetVersion(
     windowed_inference=True,
 )
 
+DENSE_CHANNEL_TRAINING = replace(LONG_COSINE_TRAINING, batch_size=4)
+
 CHANNEL_ATTENTION_DENSE = replace(
     CHANNEL_ATTENTION, name="mcunet_v2_channel-attention-dense",
-    training=replace(LONG_COSINE_TRAINING, batch_size=4),
+    training=DENSE_CHANNEL_TRAINING,
     run_simulation=replace(DENSE_TRAINING, shared_motion=True),
 )
 
@@ -53,6 +55,7 @@ CHANNEL_ATTENTION_IMU_CLEAN = replace(
 CHANNEL_ATTENTION_SENSOR_CHECKED = replace(
     CHANNEL_ATTENTION_IMU_CLEAN,
     name="mcunet_v6_channel-attention-sensor-checked",
+    training=replace(DENSE_CHANNEL_TRAINING, step_seeded_batches=True),
     imu_require_sensor=True,
 )
 

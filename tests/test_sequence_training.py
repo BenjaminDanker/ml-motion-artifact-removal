@@ -21,8 +21,9 @@ from simulation.randomized import (
     RandomizedSimulation,
     RandomizedSimulationConfig,
 )
-from training import sequence
+from training import sequence, sequence_batches
 from training.background import BackgroundSignals
+from training.crops import sample_crops
 from training.splits import split_signals
 
 
@@ -40,7 +41,7 @@ def test_crops_stay_within_rows_from_training_subjects() -> None:
     subjects = np.repeat([11, 12, 13, 14, 15], 2)
     background = 100 * np.arange(subjects.size)[:, None] + np.arange(9)
     split = split_signals(subjects, 0.6, 0.2, seed=4)
-    crops = sequence.sample_crops(
+    crops = sample_crops(
         background, split.train, 4, 100, np.random.default_rng(3)
     )
     assert crops.shape == (100, 4)
@@ -125,8 +126,7 @@ def test_training_keeps_weights_from_best_validation_check(
     sampled_rows = []
     generators = []
     simulated_probabilities = []
-    sample_crops = sequence.sample_crops
-    simulate = sequence.simulate_randomized
+    simulate = sequence_batches.simulate_randomized
 
     def sample(
         signals: np.ndarray,
@@ -161,8 +161,8 @@ def test_training_keeps_weights_from_best_validation_check(
                 )
         return [3.0, 1.0, 2.0][len(weights) - 1]
 
-    monkeypatch.setattr(sequence, "sample_crops", sample)
-    monkeypatch.setattr(sequence, "simulate_randomized", simulate_batch)
+    monkeypatch.setattr(sequence_batches, "sample_crops", sample)
+    monkeypatch.setattr(sequence_batches, "simulate_randomized", simulate_batch)
     monkeypatch.setattr(sequence, "_validation_loss", validation_loss)
     checkpoint_file = tmp_path / "model.pt"
     result = sequence.train(
@@ -186,10 +186,10 @@ def test_training_keeps_weights_from_best_validation_check(
 
 @pytest.mark.usefixtures("single_torch_thread")
 @pytest.mark.parametrize(
-    ("name", "model_settings"),
+    ("name", "model_settings", "workers"),
     [
-        ("lstm_v2", {"hidden_size": 4}),
-        ("unet_v1", {"widths": (8, 16, 24, 32)}),
+        ("lstm_v2", {"hidden_size": 4}, None),
+        ("unet_v1", {"widths": (8, 16, 24, 32)}, 1),
     ],
 )
 def test_sequence_prepare_train_and_evaluate(
@@ -197,11 +197,13 @@ def test_sequence_prepare_train_and_evaluate(
     write_run: Callable[..., Path],
     name: str,
     model_settings: dict[str, int | tuple[int, ...]],
+    workers: int | None,
 ) -> None:
     registered = version_at(name)
     config = SequenceTrainingConfig(
         num_steps=3, validation_interval=2, validation_batches=2,
         batch_size=2, crop_length=31, device="cpu",
+        step_seeded_batches=workers is not None,
     )
     version = replace(
         registered,
@@ -233,7 +235,7 @@ def test_sequence_prepare_train_and_evaluate(
     )
     assert split.test_subjects.tolist() == [2]
 
-    train_denoiser.main(version, benchmark)
+    train_denoiser.main(version, benchmark, workers=workers)
     checkpoint = torch.load(version.checkpoint_file, weights_only=True)
     assert checkpoint["crop_length"] == config.crop_length
     assert checkpoint["scale"] == config.scale
@@ -247,6 +249,11 @@ def test_sequence_prepare_train_and_evaluate(
     best_check = np.argmin(losses["validation"])
     assert training["best_step"] == training["steps"][best_check]
     assert len(training["timings"]["check_seconds"]) == 2
+    assert training["workers"] == (workers or 0)
+    assert training["timings"]["steps_per_second"] > 0
+    assert "workers" not in training["settings"]["training"]
+    if workers:
+        assert training["settings"]["training"]["step_seeded_batches"] is True
     assert (version.results_dir / "loss_curve.png").is_file()
 
     evaluate_denoiser.main(version, benchmark)

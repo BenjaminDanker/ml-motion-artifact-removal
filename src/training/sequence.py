@@ -15,21 +15,16 @@ from torch import nn
 from config import SequenceTrainingConfig
 from methods.base import TrainingResult
 from methods.sequence import ModelSettings
-from methods.sequence_inputs import (
-    SequenceInputMode,
-    input_signals,
-    scale_inputs,
-)
+from methods.sequence_inputs import SequenceInputMode
 from simulation.artifact_bank import ArtifactBank
-from simulation.randomized import RandomizedSimulationConfig, simulate_randomized
-from simulation.real_artifact_simulation import simulate_with_artifact_bank
+from simulation.randomized import RandomizedSimulationConfig
 from simulation.run import RunSimulationConfig
 from training.background import Background, RaggedBackground
-from training.chromophores import chromophore_batch
+from training.batch_prefetch import training_batches
 from training.crops import BalancedCropSampler, BalancedRunCropSampler
 from training.device import select_device
-from training.normalization import center_and_scale
 from training.schedules import warmup_cosine_rate
+from training.sequence_batches import Batch, BatchSimulator
 from training.splits import PreparedSplit, SignalSplit
 
 
@@ -45,21 +40,6 @@ class SequenceCheckpoint(TypedDict):
     train_subjects: NotRequired[list[int]]
     train_subjects_by_dataset: NotRequired[dict[str, list[int]]]
     artifact_bank_subjects: NotRequired[dict[str, list[int]]]
-
-
-def sample_crops(
-    background: np.ndarray,
-    rows: np.ndarray,
-    crop_length: int,
-    batch_size: int,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """Draw random complete crops with replacement from the supplied rows."""
-    chosen = rng.choice(rows, size=batch_size)
-    stops = background.shape[1] - crop_length + 1
-    starts = rng.integers(0, stops, size=batch_size)
-    samples = starts[:, None] + np.arange(crop_length)
-    return background[chosen[:, None], samples]
 
 
 def demeaned_mse(
@@ -128,8 +108,13 @@ def train(
     artifact_banks: dict[str, ArtifactBank] | None = None,
     artifact_bank_fraction: float = 0.5,
     run_simulation: RunSimulationConfig | None = None,
+    workers: int = 0,
 ) -> TrainingResult:
     """Fit a sequence model and keep the best validation weights."""
+    if workers < 0:
+        raise ValueError("--workers must be nonnegative.")
+    if workers and not config.step_seeded_batches:
+        raise ValueError("--workers requires step_seeded_batches.")
     if min(
         config.num_steps,
         config.batch_size,
@@ -219,94 +204,79 @@ def train(
         weight_decay=config.weight_decay,
     )
 
-    def batch(
-        subset: str, rng: np.random.Generator
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if chromophore_config is not None:
-            assert isinstance(background, RaggedBackground)
-            inputs, clean = chromophore_batch(
-                background, samplers[subset], config.batch_size, config.scale,
-                chromophore_config, rng,
-            )
-            return (
-                torch.from_numpy(inputs).to(device),
-                torch.from_numpy(clean).to(device),
-            )
-        if isinstance(split, SignalSplit):
-            crops = sample_crops(
-                background.signals, getattr(split, subset),
-                config.crop_length, config.batch_size, rng,
-            )
-        else:
-            sampler = samplers[subset]
-            assert isinstance(sampler, BalancedCropSampler)
-            crops = sampler.sample(config.batch_size, rng)
-        if artifact_banks:
-            simulation = simulate_with_artifact_bank(
-                crops, rate, rng, simulation_config, bank=artifact_banks[subset],
-                fraction=artifact_bank_fraction,
-            )
-        else:
-            simulation = simulate_randomized(crops, rate, rng, simulation_config)
-        primary, auxiliary = input_signals(
-            simulation.noisy_signals, rate, input_mode
-        )
-        inputs, _ = scale_inputs(primary, auxiliary, config.scale)
-        clean, _ = center_and_scale(simulation.clean_signals, config.scale)
-        return (
-            torch.from_numpy(inputs).to(device),
-            torch.from_numpy(clean).to(device),
+    def simulator(subset: str) -> BatchSimulator:
+        return BatchSimulator(
+            background=background,
+            sampler=(
+                getattr(split, subset) if isinstance(split, SignalSplit)
+                else samplers[subset]
+            ),
+            config=config,
+            rate=rate,
+            input_mode=input_mode,
+            simulation_config=simulation_config,
+            run_simulation=chromophore_config,
+            bank=artifact_banks[subset] if artifact_banks and not both else None,
+            bank_fraction=artifact_bank_fraction,
         )
 
-    train_rng = np.random.default_rng(config.random_seed)
+    def to_device(batch: Batch) -> tuple[torch.Tensor, torch.Tensor]:
+        inputs, clean = batch
+        return torch.from_numpy(inputs).to(device), torch.from_numpy(clean).to(device)
+
+    validation_simulator = simulator("validation")
     validation_rng = np.random.default_rng(config.validation_seed)
     validation = [
-        batch("validation", validation_rng)
+        to_device(validation_simulator(validation_rng))
         for _ in range(config.validation_batches)
     ]
 
     best_loss, best_step, best_state = float("inf"), 0, None
     steps, train_losses, validation_losses, check_seconds = [], [], [], []
-    loss_sum = 0.0
-    check_start = perf_counter()
+    # Summed on the device in float64 (as a Python float would be) so the
+    # loss is read back once per check instead of synchronizing every step.
+    loss_sum = torch.zeros((), dtype=torch.float64, device=device)
+    loop_start = check_start = perf_counter()
     model.train()
-    for step in range(1, config.num_steps + 1):
-        inputs, clean = batch("train", train_rng)
-        if warmup is not None:
-            optimizer.param_groups[0]["lr"] = warmup_cosine_rate(
-                step, config.num_steps, warmup,
-                config.learning_rate, config.cosine_min_learning_rate,
-            )
-        optimizer.zero_grad()
-        loss = loss_fn(model(inputs), clean)
-        loss.backward()
-        optimizer.step()
-        loss_sum += loss.item()
+    with training_batches(simulator("train"), workers) as batches:
+        for step, batch in enumerate(batches, start=1):
+            inputs, clean = to_device(batch)
+            if warmup is not None:
+                optimizer.param_groups[0]["lr"] = warmup_cosine_rate(
+                    step, config.num_steps, warmup,
+                    config.learning_rate, config.cosine_min_learning_rate,
+                )
+            optimizer.zero_grad()
+            loss = loss_fn(model(inputs), clean)
+            loss.backward()
+            optimizer.step()
+            loss_sum += loss.detach().double()
 
-        if step % config.validation_interval and step != config.num_steps:
-            continue
-        train_loss = loss_sum / (step - (steps[-1] if steps else 0))
-        validation_loss = validate(model, validation)
-        if not isfinite(train_loss) or not isfinite(validation_loss):
-            raise FloatingPointError(f"Non-finite loss at step {step}.")
-        if validation_loss < best_loss:
-            best_loss, best_step = validation_loss, step
-            best_state = {
-                name: tensor.detach().cpu().clone()
-                for name, tensor in model.state_dict().items()
-            }
-        steps.append(step)
-        train_losses.append(train_loss)
-        validation_losses.append(validation_loss)
-        check_seconds.append(perf_counter() - check_start)
-        print(
-            f"Step {step}/{config.num_steps} | train loss {train_loss:.4e} "
-            f"| validation loss {validation_loss:.4e} "
-            f"| {check_seconds[-1]:.2f} s"
-        )
-        loss_sum = 0.0
-        check_start = perf_counter()
-        model.train()
+            if step % config.validation_interval and step != config.num_steps:
+                continue
+            train_loss = loss_sum.item() / (step - (steps[-1] if steps else 0))
+            validation_loss = validate(model, validation)
+            if not isfinite(train_loss) or not isfinite(validation_loss):
+                raise FloatingPointError(f"Non-finite loss at step {step}.")
+            if validation_loss < best_loss:
+                best_loss, best_step = validation_loss, step
+                best_state = {
+                    name: tensor.detach().cpu().clone()
+                    for name, tensor in model.state_dict().items()
+                }
+            steps.append(step)
+            train_losses.append(train_loss)
+            validation_losses.append(validation_loss)
+            check_seconds.append(perf_counter() - check_start)
+            print(
+                f"Step {step}/{config.num_steps} | train loss {train_loss:.4e} "
+                f"| validation loss {validation_loss:.4e} "
+                f"| {check_seconds[-1]:.2f} s"
+            )
+            loss_sum.zero_()
+            check_start = perf_counter()
+            model.train()
+    loop_seconds = perf_counter() - loop_start
 
     assert best_state is not None  # At least the final step is checked.
     checkpoint = SequenceCheckpoint(
@@ -341,11 +311,13 @@ def train(
     )
     result = TrainingResult(
         device=str(device),
+        workers=workers,
         losses={"train": train_losses, "validation": validation_losses},
         steps=steps,
         best_step=best_step,
         timings={
             "training_seconds": training_seconds,
+            "steps_per_second": config.num_steps / loop_seconds,
             "check_seconds": check_seconds,
         },
     )

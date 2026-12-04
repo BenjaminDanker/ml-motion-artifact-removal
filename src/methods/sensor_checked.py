@@ -27,6 +27,9 @@ def sensor_checked_twins(
         source = version.checkpoint_source
         if not version.trainable and source not in checkpoints:
             continue
+        training = version.training
+        if training is not None:
+            training = replace(training, step_seeded_batches=True)
         weights = version.background_weights
         if weights is not None:
             by_dataset = dict(
@@ -39,6 +42,7 @@ def sensor_checked_twins(
         twins.append(replace(
             version,
             name=f"{version.name}{TWIN_SUFFIX}",
+            training=training,
             checkpoint_source=f"{source}{TWIN_SUFFIX}" if source else None,
             background_datasets=datasets,
             background_weights=weights,

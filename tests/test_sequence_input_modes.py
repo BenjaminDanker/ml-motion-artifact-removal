@@ -10,7 +10,7 @@ from evaluation.sequence import LoadedSequenceDenoiser
 from methods.sequence_inputs import SequenceInputMode
 from methods.tddr.batch import tddr_batch
 from simulation.randomized import RandomizedSimulation, RandomizedSimulationConfig
-from training import sequence
+from training import sequence, sequence_batches
 from training.background import BackgroundSignals
 from training.normalization import center_and_scale
 from training.splits import split_signals
@@ -65,7 +65,7 @@ def test_training_batches_match_input_mode_and_keep_clean_target(
         losses.append(prediction.detach())
         return loss(prediction, target)
 
-    monkeypatch.setattr(sequence, "simulate_randomized", simulate)
+    monkeypatch.setattr(sequence_batches, "simulate_randomized", simulate)
     monkeypatch.setattr(sequence, "demeaned_mse", check_target)
     subjects = np.array([2, 5, 10])
     background = BackgroundSignals(time, np.vstack((clean, clean[0])), subjects)

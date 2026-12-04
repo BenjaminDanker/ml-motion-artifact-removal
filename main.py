@@ -34,6 +34,10 @@ def main() -> None:
         help="list trainable sensor-checked twins by training steps",
     )
     parser.add_argument(
+        "--workers", metavar="N", type=int,
+        help="batch simulation workers for step-seeded training (default 0)",
+    )
+    parser.add_argument(
         "version",
         metavar="VERSION",
         nargs="?",
@@ -65,6 +69,8 @@ def main() -> None:
         parser.error("--hop requires --lookahead")
     if args.twins and stage != "list":
         parser.error("--twins is only supported by list")
+    if args.workers is not None and stage != "train":
+        parser.error("--workers is only supported by train")
     if stage == "list" and args.version is not None:
         parser.error("list does not accept a VERSION or paths")
     if stage not in ("denoise", "compare") and args.extra:
@@ -108,7 +114,14 @@ def main() -> None:
     if stage == "train" or (stage == "all" and version.trainable):
         from pipelines import train_denoiser
 
-        train_denoiser.main(version)
+        if args.workers is None:
+            train_denoiser.main(version)
+        else:
+            try:
+                train_denoiser.check_workers(version, args.workers)
+            except ValueError as error:
+                parser.error(str(error))
+            train_denoiser.main(version, workers=args.workers)
     if stage in ("evaluate", "all"):
         from pipelines import evaluate_denoiser
 

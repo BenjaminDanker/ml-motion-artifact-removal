@@ -246,6 +246,13 @@ using a separate seed. The checkpoint keeps the weights from the step with the
 lowest validation loss. The report and plot show the validation loss and the
 mean training loss since the previous check.
 
+Trainable `-sc` twins and `mcunet_v6` seed each training batch from the
+training seed and step number. Run `uv run main.py train VERSION --workers N`
+to prefetch batches in N CPU processes. The default of 0 simulates batches in
+the training process. Every worker count produces the same batches in step
+order, and validation still uses its own fixed seed. The training report records
+the worker count and training steps per second.
+
 At inference, the LSTMs and `unet_v1` through `unet_v3` process the entire
 signal in one pass. They divide by the training scale after subtracting the
 row mean, then restore the scale and mean to the result. The U-Net temporarily
@@ -623,6 +630,10 @@ backgrounds for each dataset, including how many lacked a usable gyroscope.
 It also gives the movement seconds added by the gyroscope for each ds007420
 motion run and in total. Compare uses the v6 columns with sensor-checked labels
 for the affected parts.
+
+V7 input IDs use relative paths within each raw dataset and hashes of the file
+contents. Copies of the same inputs and benchmark code can be compared across
+machines even when their repository locations and file timestamps differ.
 
 ## Outputs
 

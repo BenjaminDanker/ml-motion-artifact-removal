@@ -159,7 +159,10 @@ def test_sensor_checked_versions_keep_the_imu_clean_recipe() -> None:
     gated_base = REGISTRY.lookup("mcunet_v5")
     checked = REGISTRY.lookup("mcunet_v6")
     gated = REGISTRY.lookup("mcunet_v7")
-    assert checked == replace(base, name=checked.name, imu_require_sensor=True)
+    assert checked == replace(
+        base, name=checked.name, imu_require_sensor=True,
+        training=replace(base.training, step_seeded_batches=True),
+    )
     assert gated == replace(
         gated_base, name=gated.name, checkpoint_source=checked.name,
         imu_require_sensor=True,

@@ -159,6 +159,7 @@ class SequenceTrainingConfig:
     show_plots: bool = False
     cosine_warmup_steps: int | None = None
     cosine_min_learning_rate: float = 1e-5
+    step_seeded_batches: bool = False
 
 
 @dataclass(frozen=True)
