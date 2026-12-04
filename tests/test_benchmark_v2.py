@@ -12,10 +12,15 @@ import main as cli
 from benchmark import simulated
 from benchmark.detection import detection_scores
 from benchmark.inputs import input_id
-from benchmark.motion import ChromophoreMotionRecording, MotionRun
+from benchmark.motion import (
+    ChromophoreMotionRecording, MotionRun, SensorCheckedMotionRecording,
+    find_motion_runs, load_motion_recording,
+)
 from benchmark.motion_metrics import motion_indicators, summarize_motion
 from benchmark.natural_motion import find_natural_motion_runs
-from benchmark.semi_simulated import ResponseDesign, detection_designs, response_designs
+from benchmark.semi_simulated import (
+    ResponseDesign, detection_designs, response_designs, response_fit, response_glm,
+)
 from benchmark.settings import (
     BENCHMARK_V1,
     BENCHMARK_V2,
@@ -23,9 +28,11 @@ from benchmark.settings import (
     BENCHMARK_V4,
     BENCHMARK_V5,
     BENCHMARK_V6,
+    BENCHMARK_V7,
     BENCHMARKS,
     BenchmarkConfig,
     BenchmarkV5Config,
+    BenchmarkV6Config,
 )
 from config import PreprocessingConfig
 from datasets import ds005929, ds006377, ds007420, rest_movie_working_memory
@@ -254,7 +261,7 @@ def test_two_chromophore_baselines_evaluate_on_shared_v3_inputs(
 
 
 def test_benchmark_v4_draws_shared_block_designs_by_run() -> None:
-    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 7))
+    assert tuple(BENCHMARKS) == tuple(f"benchmark_v{i}" for i in range(1, 8))
     assert BENCHMARK_V4.simulation is BROAD_MOTION
     config = replace(BENCHMARK_V4, sampling_rate_hz=8)
     run = MotionRun(171, 1, Path("motion.snirf"), Path("motion_events.tsv"))
@@ -463,11 +470,12 @@ def test_benchmark_v5_detects_injected_responses(
         assert f"{chromophore} responses detected at 5% false alarms" in first_header
 
 
-def test_v6_scores_natural_motion_without_changing_inherited_results(
+@pytest.fixture
+def natural_benchmark_inputs(
     benchmark_inputs: tuple[Version, int, Path],
     write_run: Callable[..., Path],
     add_gyro: Callable[..., None],
-) -> None:
+) -> tuple[Version, BenchmarkV6Config]:
     version, subject, _ = benchmark_inputs
     paths = version.preparation.paths
     config = replace(BENCHMARK_V6, paths=paths, subjects=(subject,), sampling_rate_hz=8)
@@ -482,7 +490,16 @@ def test_v6_scores_natural_motion_without_changing_inherited_results(
                 bad_outside_rest=False,
             )
             add_gyro(path, *((12,) if task == "RS" else ()))
+    return version, config
 
+
+def test_v6_scores_natural_motion_without_changing_inherited_results(
+    natural_benchmark_inputs: tuple[Version, BenchmarkV6Config],
+) -> None:
+    version, config = natural_benchmark_inputs
+    paths = config.paths
+    dataset = rest_movie_working_memory.NAME
+    held_out = config.test_subjects(dataset, paths.dataset_root(dataset))
     sources = find_natural_motion_runs(config)
     assert len(sources) == 16
     assert {run.subject for run in sources} == set(held_out)
@@ -568,6 +585,91 @@ def test_v6_scores_natural_motion_without_changing_inherited_results(
         assert f"{chromophore} response detection in natural motion, ROC AUC" in header
 
 
+def test_v7_combines_motion_masks_and_labels_comparison_columns(
+    natural_benchmark_inputs: tuple[Version, BenchmarkV6Config],
+    add_gyro: Callable[..., None],
+) -> None:
+    version, v6 = natural_benchmark_inputs
+    config = replace(
+        BENCHMARK_V7, paths=v6.paths, subjects=v6.subjects, sampling_rate_hz=8,
+        min_clean_stretch_sec=15,
+    )
+    assert config.v6_config() == v6
+    for dataset in (ds007420, ds006377):
+        root = config.paths.dataset_root(dataset.NAME)
+        for path in root.rglob("*Rest*_nirs.snirf"):
+            if path.stat().st_size:
+                add_gyro(path)
+    run, added = find_motion_runs(config)
+    add_gyro(run.recording_path, 13, 26)
+    recording = load_motion_recording(run, config, version.denoising.preprocessing)
+    assert isinstance(recording, SensorCheckedMotionRecording)
+    time = recording.time
+    event = (time >= 11) & (time <= 18)
+    extra = (time >= 25) & (time <= 27)
+    quiet = ((time < 8) | (time > 21)) & ((time < 22) | (time > 30))
+    np.testing.assert_array_equal(recording.imu_extra_movement, extra)
+    np.testing.assert_array_equal(recording.movement, event | extra)
+    np.testing.assert_array_equal(recording.quiet, quiet)
+    preprocessing = version.denoising.preprocessing
+    legacy = load_motion_recording(added, v6.v5_config(), preprocessing)
+    added_recording = load_motion_recording(added, config, preprocessing)
+    assert type(added_recording) is type(legacy)
+    for key, values in vars(legacy).items():
+        np.testing.assert_array_equal(getattr(added_recording, key), values)
+    start = config.skip_leading_samples
+    for designs in (response_designs, detection_designs):
+        design = next(designs(run, recording.reference.shape, config))
+        unmasked = next(designs(run, recording.reference.shape, v6))
+        np.testing.assert_array_equal(design.onsets_sec, unmasked.onsets_sec)
+        rows, fit = response_fit(recording, design.regressors[0], start)
+        keep = (event | extra | quiet)[start:]
+        np.testing.assert_array_equal(rows, np.flatnonzero(keep) + start)
+        expected_fit = response_glm(design.regressors[0, start:])[keep]
+        np.testing.assert_array_equal(fit, expected_fit)
+
+    evaluate_denoiser.main(version, v6)
+    evaluate_denoiser.main(version, config)
+    v6_report, v7_report = (
+        json.loads((version.results_dir / f"evaluation_{item.name}.json").read_text())
+        for item in (v6, config)
+    )
+    assert v7_report["metrics"]["natural_motion"] == (
+        v6_report["metrics"]["natural_motion"]
+    )
+    for part in ("real_motion", "semi_simulated", "detection"):
+        assert v7_report["metrics"][part]["per_dataset"][ds005929.NAME] == (
+            v6_report["metrics"][part]["per_dataset"][ds005929.NAME]
+        )
+    assert v7_report["benchmark_inputs"]["natural_motion"] == (
+        v6_report["benchmark_inputs"]["natural_motion"]
+    )
+    sensor_checks = v7_report["dataset"]["sensor_checks"]
+    assert set(sensor_checks["simulated"]) == {ds007420.NAME, ds006377.NAME}
+    assert sensor_checks["real_motion"][ds007420.NAME]["extra_movement_seconds"] == (
+        np.count_nonzero(extra) / 8
+    )
+    assert v7_report["dataset"]["motion_runs"][0]["imu_available"]
+
+    headers = []
+    for item in (v6, config):
+        compare_evaluations.main(
+            results_root=config.paths.results_root, benchmark=item.name
+        )
+        table = (config.paths.results_root / f"comparison_{item.name}.md").read_text()
+        headers.append(table.splitlines()[2])
+    assert headers[1].replace(", sensor-checked", "") == headers[0]
+    # Only the simulated columns: pooled real motion still includes ds005929.
+    assert headers[1].count("sensor-checked") == 5
+    assert "Natural motion left in, IMU-marked" in headers[1]
+    for part in (
+        "Real motion", "Semi-simulated real motion",
+        "Response detection in real motion",
+    ):
+        heading = f"## {part} · ds005929\n\n"
+        assert "sensor-checked" not in table.split(heading)[1].splitlines()[0]
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     ([], "benchmark_v3"),
     (["--benchmark", "benchmark_v1"], "benchmark_v1"),
@@ -576,6 +678,7 @@ def test_v6_scores_natural_motion_without_changing_inherited_results(
     (["--benchmark", "benchmark_v4"], "benchmark_v4"),
     (["--benchmark", "benchmark_v5"], "benchmark_v5"),
     (["--benchmark", "benchmark_v6"], "benchmark_v6"),
+    (["--benchmark", "benchmark_v7"], "benchmark_v7"),
 ])
 def test_evaluate_cli_selects_benchmark(
     monkeypatch: pytest.MonkeyPatch, options: list[str], expected: str,

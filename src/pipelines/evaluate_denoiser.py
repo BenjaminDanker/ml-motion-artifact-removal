@@ -21,6 +21,7 @@ from benchmark.evaluation import (
 from benchmark.inputs import grouped_input_id, input_id
 from benchmark.motion import (
     ChromophoreMotionRecording,
+    SensorCheckedMotionRecording,
     find_motion_runs,
     load_motion_recording,
 )
@@ -41,12 +42,15 @@ from benchmark.settings import (
     BenchmarkV4Config,
     BenchmarkV5Config,
     BenchmarkV6Config,
+    BenchmarkV7Config,
     benchmark_settings,
 )
 from benchmark.simulated import (
+    SensorCheckedSimulatedRun,
     SimulatedBenchmark,
     SimulatedRunBenchmark,
     load_simulated_benchmark,
+    simulated_sensor_checks,
 )
 from benchmark.wavelengths import recording_wavelengths, resting_sources
 from datasets import ds007420
@@ -226,7 +230,9 @@ def main(
             raise ValueError("--lookahead requires a sequence denoiser.")
         method.enable_streaming(stream)
     config = benchmark
-    if isinstance(config, BenchmarkV6Config):
+    if isinstance(config, BenchmarkV6Config) and not isinstance(
+        config, BenchmarkV7Config
+    ):
         benchmark = config.v5_config()
     simulated, cache_file = load_simulated_benchmark(benchmark)
     # Read the wavelength metadata only when it is needed, using the same
@@ -234,6 +240,7 @@ def main(
     rest_sources = (
         resting_sources(benchmark)
         if method.requires_wavelengths and isinstance(benchmark, BenchmarkV3Config)
+        and not isinstance(benchmark, BenchmarkV7Config)
         else {}
     )
     groups = (
@@ -257,7 +264,9 @@ def main(
     simulated_seconds = 0.0
     for index, (dataset, data) in enumerate(groups):
         wavelengths = None
-        if rest_sources:
+        if method.requires_wavelengths and isinstance(data, SensorCheckedSimulatedRun):
+            wavelengths = data.wavelengths
+        elif rest_sources:
             path = rest_sources[dataset, data.subject_numbers[0], data.run_numbers[0]]
             wavelengths = recording_wavelengths(dataset, path)
         output, output_hbr, elapsed = _denoise(
@@ -356,18 +365,23 @@ def main(
     natural_seconds = 0.0
     benchmark_inputs = {"simulated": cache_file.stem, "real_motion": motion_id}
     if isinstance(config, BenchmarkV6Config):
-        natural_runs = find_natural_motion_runs(config)
+        natural_config = (
+            config.v6_config() if isinstance(config, BenchmarkV7Config) else config
+        )
+        natural_runs = find_natural_motion_runs(natural_config)
         dataset = NaturalMotionRun.dataset
         benchmark_inputs["natural_motion"] = input_id(
-            config, (run.recording_path for run in natural_runs), dataset
+            natural_config, (run.recording_path for run in natural_runs), dataset
         )
         for run in natural_runs:
             result, elapsed = _evaluate_natural_motion(
-                method, run, config, version, natural_signal_seconds
+                method, run, natural_config, version, natural_signal_seconds
             )
             natural_results.append(result)
             natural_seconds += elapsed
-        metrics["natural_motion"] = natural_motion_metrics(natural_results, config)
+        metrics["natural_motion"] = natural_motion_metrics(
+            natural_results, natural_config
+        )
         if stream is None:
             save_natural_motion_outputs(version, config, natural_results)
     if stream is None:
@@ -438,6 +452,29 @@ def main(
             }
             for result in natural_results
         ]
+    if isinstance(config, BenchmarkV7Config):
+        for result, metadata in zip(
+            real_results, report["dataset"]["motion_runs"], strict=True
+        ):
+            if isinstance(result.recording, SensorCheckedMotionRecording):
+                metadata.update(
+                    imu_available=result.recording.imu_available,
+                    imu_extra_movement_seconds=(
+                        result.recording.imu_extra_movement.sum().item()
+                        / config.sampling_rate_hz
+                    ),
+                )
+        report["dataset"]["sensor_checks"] = {
+            "simulated": simulated_sensor_checks(cache_file),
+            "real_motion": {
+                ds007420.NAME: {
+                    "extra_movement_seconds": sum(
+                        run.get("imu_extra_movement_seconds", 0.0)
+                        for run in report["dataset"]["motion_runs"]
+                    ),
+                },
+            },
+        }
     stage = f"evaluation_{config.name}"
     if stream is not None:
         lookahead = str(stream.lookahead_seconds or 0).removesuffix(".0")

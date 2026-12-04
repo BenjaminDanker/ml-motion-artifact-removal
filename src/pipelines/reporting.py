@@ -35,6 +35,7 @@ def write_report(version: Version, stage: str, report: dict[str, object]) -> Non
             ("output_low_pass_hz", None), ("motion_gate", None),
             ("run_simulation", None),
             ("imu_clean_background", False),
+            ("imu_require_sensor", False),
         ):
             if settings.get(key) == default:
                 settings.pop(key, None)

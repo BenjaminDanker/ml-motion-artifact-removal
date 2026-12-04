@@ -4,11 +4,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from cedalion import io
 
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config
+from benchmark.settings import (
+    BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config, BenchmarkV7Config,
+)
 from config import PreprocessingConfig
 from datasets import ds005929, ds007420
 from datasets.bids import RunPath, events_path
+from datasets.imu import recording_motion, resample_motion, within_seconds
 from preprocessing.hbo_conversion import convert_recording_to_hemoglobin
 from preprocessing.resampling import interpolate_hbo, uniform_time_grid
 
@@ -39,6 +43,12 @@ class MotionRecording:
 class ChromophoreMotionRecording(MotionRecording):
     reference_hbr: np.ndarray
     preprocessed_hbr: np.ndarray
+
+
+@dataclass(frozen=True)
+class SensorCheckedMotionRecording(ChromophoreMotionRecording):
+    imu_extra_movement: np.ndarray
+    imu_available: bool
 
 
 def find_motion_runs(config: BenchmarkConfig) -> list[MotionRun]:
@@ -89,6 +99,24 @@ def movement_masks(
     return movement, quiet
 
 
+def _combine_sensor_mask(
+    path: Path, config: BenchmarkV7Config, time: np.ndarray,
+    movement: np.ndarray, quiet: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Combine event windows with gyroscope motion on the reference grid."""
+    recording = io.read_snirf(path)[0]
+    native, mask = recording_motion(recording, config.imu_motion, skip_invalid=True)
+    if mask is None:
+        return movement, quiet, np.zeros_like(movement), False
+    target = time + native[0]
+    imu_movement = resample_motion(target, native, mask)
+    near_imu = within_seconds(target, native[mask], config.quiet_margin_sec)
+    return (
+        movement | imu_movement, quiet & ~near_imu & ~imu_movement,
+        imu_movement & ~movement, True,
+    )
+
+
 def load_motion_recording(
     run: MotionRun, config: BenchmarkConfig, preprocessing: PreprocessingConfig
 ) -> MotionRecording:
@@ -125,6 +153,12 @@ def load_motion_recording(
         movement, quiet = movement_masks(
             time, onsets, config.motion_window_sec, config.quiet_margin_sec
         )
+    sensor_check = None
+    if isinstance(config, BenchmarkV7Config) and run.dataset == ds007420.NAME:
+        movement, quiet, added, available = _combine_sensor_mask(
+            path, config, time, movement, quiet
+        )
+        sensor_check = added, available
     values = (
         time,
         labels,
@@ -135,9 +169,12 @@ def load_motion_recording(
         quiet,
     )
     if isinstance(config, BenchmarkV3Config):
-        return ChromophoreMotionRecording(
+        chromophores = (
             *values,
             interpolate_hbo(reference.time, reference.hbr, time).T,
             interpolate_hbo(preprocessed.time, preprocessed.hbr, time).T,
         )
+        if sensor_check is not None:
+            return SensorCheckedMotionRecording(*chromophores, *sensor_check)
+        return ChromophoreMotionRecording(*chromophores)
     return MotionRecording(*values)

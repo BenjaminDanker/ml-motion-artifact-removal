@@ -50,6 +50,12 @@ CHANNEL_ATTENTION_IMU_CLEAN = replace(
     imu_clean_background=True,
 )
 
+CHANNEL_ATTENTION_SENSOR_CHECKED = replace(
+    CHANNEL_ATTENTION_IMU_CLEAN,
+    name="mcunet_v6_channel-attention-sensor-checked",
+    imu_require_sensor=True,
+)
+
 VERSIONS = (
     CHANNEL_ATTENTION,
     CHANNEL_ATTENTION_DENSE,
@@ -57,5 +63,10 @@ VERSIONS = (
     CHANNEL_ATTENTION_IMU_CLEAN,
     dense_gated(
         CHANNEL_ATTENTION_IMU_CLEAN, "mcunet_v5_channel-attention-imu-clean-gated"
+    ),
+    CHANNEL_ATTENTION_SENSOR_CHECKED,
+    dense_gated(
+        CHANNEL_ATTENTION_SENSOR_CHECKED,
+        "mcunet_v7_channel-attention-sensor-checked-gated",
     ),
 )

@@ -21,6 +21,7 @@ from benchmark.settings import (
     BenchmarkV2Config,
     BenchmarkV4Config,
     BenchmarkV6Config,
+    BenchmarkV7Config,
 )
 from benchmark.simulated import SimulatedBenchmark, SimulatedGroups, SimulatedRunBenchmark
 from evaluation.metrics import dilate_events, score_simulated
@@ -127,7 +128,9 @@ def real_motion_metrics(
     if isinstance(config, BenchmarkV2Config):
         datasets = np.array([_motion_group(result.run) for result in results])
         return _grouped_metrics(
-            datasets, subjects, score, per_task=isinstance(config, BenchmarkV6Config)
+            datasets, subjects, score,
+            per_task=isinstance(config, BenchmarkV6Config)
+            and not isinstance(config, BenchmarkV7Config),
         )
 
     return {
@@ -174,7 +177,8 @@ def semi_simulated_metrics(
 
     return _grouped_metrics(
         np.array(datasets), np.array(subjects), score,
-        per_task=isinstance(config, BenchmarkV6Config),
+        per_task=isinstance(config, BenchmarkV6Config)
+        and not isinstance(config, BenchmarkV7Config),
     )
 
 

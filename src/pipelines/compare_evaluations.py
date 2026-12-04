@@ -7,8 +7,10 @@ from typing import Any
 
 from benchmark.settings import (
     BENCHMARK_V1, BENCHMARK_V3, BENCHMARK_V4, BENCHMARK_V5, BENCHMARK_V6,
+    BENCHMARK_V7,
 )
 from config import RESULTS_DIR
+from datasets import ds005929
 
 MetricColumn = tuple[str, str, str, str]
 _COLUMNS: tuple[MetricColumn, ...] = (
@@ -154,6 +156,16 @@ def _table(
     ]
 
 
+def _sensor_checked_columns(
+    columns: tuple[MetricColumn, ...], parts: tuple[str, ...] | None = None,
+) -> tuple[MetricColumn, ...]:
+    return tuple(
+        (part, metric, spec, header.replace(" (", ", sensor-checked (", 1))
+        if parts is None or part in parts else (part, metric, spec, header)
+        for part, metric, spec, header in columns
+    )
+
+
 def main(
     versions: Sequence[str] = (),
     results_root: Path = RESULTS_DIR,
@@ -202,22 +214,34 @@ def main(
 
     sections = (("simulated", "Simulated"), ("real_motion", "Real motion"))
     all_columns = _COLUMNS
-    if benchmark in (BENCHMARK_V4.name, BENCHMARK_V5.name, BENCHMARK_V6.name):
+    natural = benchmark in (BENCHMARK_V6.name, BENCHMARK_V7.name)
+    if benchmark in (BENCHMARK_V4.name, BENCHMARK_V5.name) or natural:
         sections += (("semi_simulated", "Semi-simulated real motion"),)
         all_columns += _RESPONSE_COLUMNS
-    if benchmark in (BENCHMARK_V5.name, BENCHMARK_V6.name):
+    if benchmark == BENCHMARK_V5.name or natural:
         sections += (("detection", "Response detection in real motion"),)
         all_columns += _DETECTION_COLUMNS
-    if benchmark == BENCHMARK_V6.name:
-        all_columns += _NATURAL_COLUMNS
-    lines = [f"# Comparison on {benchmark}", "", *_table(reports, all_columns)]
+    sensor_checked = benchmark == BENCHMARK_V7.name
+    pooled_columns = (
+        # Pooled real-motion parts include ds005929, which has no usable gyroscope.
+        _sensor_checked_columns(all_columns, ("simulated", "simulated_hbr"))
+        if sensor_checked else all_columns
+    )
+    if natural:
+        pooled_columns += _NATURAL_COLUMNS
+    lines = [f"# Comparison on {benchmark}", "", *_table(reports, pooled_columns)]
     for part, title in sections:
         columns = tuple(column for column in all_columns if column[0] == part)
         for dataset in sorted(reports[0]["metrics"][part].get("per_dataset", {})):
+            dataset_columns = (
+                _sensor_checked_columns(columns)
+                if sensor_checked and dataset != ds005929.NAME else columns
+            )
             lines.extend([
-                "", f"## {title} · {dataset}", "", *_table(reports, columns, dataset)
+                "", f"## {title} · {dataset}", "",
+                *_table(reports, dataset_columns, dataset),
             ])
-    if benchmark == BENCHMARK_V6.name:
+    if natural:
         for task in ("rest", "movie"):
             lines.extend([
                 "", f"## Natural motion · {task}", "",

@@ -5,7 +5,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from benchmark.motion import ChromophoreMotionRecording, MotionRun
+from benchmark.motion import (
+    ChromophoreMotionRecording, MotionRun, SensorCheckedMotionRecording,
+)
 from benchmark.natural_motion import NaturalMotionRun
 from benchmark.settings import BenchmarkV4Config, BenchmarkV5Config
 from simulation.hrf import spm_response
@@ -114,6 +116,22 @@ def fit_response_glm(
     return betas, residuals
 
 
+def response_fit(
+    recording: ChromophoreMotionRecording, regressor: np.ndarray, start: int,
+) -> tuple[slice | np.ndarray, np.ndarray] | None:
+    """Select labeled samples for sensor-checked fits on the original grid."""
+    rows = slice(start, None)
+    design = response_glm(regressor[rows])
+    if isinstance(recording, SensorCheckedMotionRecording):
+        keep = (recording.movement | recording.quiet)[rows]
+        design = design[keep]
+        samples, columns = design.shape
+        if samples <= columns or np.linalg.matrix_rank(design) != columns:
+            return None
+        return np.flatnonzero(keep) + start, design
+    return rows, design
+
+
 def amplitude_samples(
     recording: ChromophoreMotionRecording, result: InjectedResult, start: int,
 ) -> dict[str, dict[str, np.ndarray]]:
@@ -126,12 +144,16 @@ def amplitude_samples(
         (result.denoised, result.denoised_hbr),
         result.design.regressors, result.design.amplitudes, strict=True,
     ):
-        regressor = regressor[start:]
-        design = response_glm(regressor)
-        uncorrected = reference[:, start:] + true[:, None] * regressor
+        fit = response_fit(recording, regressor, start)
+        if fit is None:
+            for values in scores.values():
+                values[chromophore] = np.empty((0, 2))
+            continue
+        rows, design = fit
+        uncorrected = reference[:, rows] + true[:, None] * regressor[rows]
         signals = (
             uncorrected if output is None
-            else np.concatenate((uncorrected, output[:, start:]))
+            else np.concatenate((uncorrected, output[:, rows]))
         )
         betas, _ = fit_response_glm(design, signals)
         channels = true.size

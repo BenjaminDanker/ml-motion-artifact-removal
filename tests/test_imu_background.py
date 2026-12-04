@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from datasets import rest_movie_working_memory as dataset
+from datasets import ds007420, rest_movie_working_memory as dataset
 from datasets.imu import IMUMotionConfig, gyroscopes, motion_mask
 from methods.base import Version
 from methods.sequence import SequenceVersion
 from pipelines import prepare_training_data
 from pipelines.prepared_data import load_prepared_data
 from training.background import RaggedBackground
-from training.splits import split_rest_movie_working_memory
+from training.splits import split_rest_movie_working_memory, split_signals
 
 
 def test_gyros_use_axis_timestamps_and_mark_motion_from_either_sensor() -> None:
@@ -49,6 +49,11 @@ def test_gyros_use_axis_timestamps_and_mark_motion_from_either_sensor() -> None:
         motion_mask(sensors, time),
         ((time >= 4) & (time <= 6)) | ((time >= 8.5) & (time <= 13.5)),
     )
+    aux["gyroscope_1_x"] = trace([0, 14.5], [0, np.nan])
+    with pytest.raises(ValueError, match="Invalid gyroscope trace"):
+        gyroscopes(aux, time)
+    valid, = gyroscopes(aux, time, skip_invalid=True)
+    np.testing.assert_array_equal(valid, sensors[1])
 
 
 def test_prepare_keeps_separate_quiet_crops_and_excludes_test_subjects(
@@ -115,3 +120,53 @@ def test_prepare_keeps_separate_quiet_crops_and_excludes_test_subjects(
     assert summary["retained_stretches"] == 24
     assert summary["imu_removed_seconds"] == 12 * (319 - 79 - 103) / 8
     assert f"{dataset.NAME}: removed" in capsys.readouterr().out
+
+
+def test_prepare_requires_a_gyroscope_only_when_both_options_are_on(
+    version_at: Callable[[str], Version],
+    write_run: Callable[..., Path],
+    add_gyro: Callable[..., None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    version = version_at("mcunet_v6")
+    assert isinstance(version, SequenceVersion) and version.training is not None
+    version = replace(
+        version, background_datasets=(ds007420.NAME,), background_sampling_rate_hz=8,
+        training=replace(version.training, crop_length=64),
+    )
+    root = version.preparation.paths.raw_data_dir
+    split_config = version.preparation.split
+    subjects = np.arange(1, 6)
+    split = split_signals(
+        subjects, split_config.train_fraction, split_config.val_fraction,
+        split_config.random_seed,
+    )
+    lost, partial, *_ = split.train_subjects
+    for subject in subjects:
+        path = write_run(root / f"sub-{subject}/nirs/task-Rest_run-1_nirs.snirf")
+        if subject != lost:
+            add_gyro(path)
+    write_run(root / f"sub-{partial}/nirs/task-Rest_run-2_nirs.snirf")
+
+    optional = replace(version, name="mcunet_v6_optional", imu_require_sensor=False)
+    disabled = replace(version, name="mcunet_v6_disabled", imu_clean_background=False)
+    for variant in (optional, disabled, version):
+        prepare_training_data.main(variant)
+        background, splits = load_prepared_data(variant)
+        assert isinstance(background, RaggedBackground) and isinstance(splits, dict)
+        report = json.loads((variant.results_dir / "preparation.json").read_text())
+        summary = report["datasets"][ds007420.NAME]
+        training = splits[ds007420.NAME].train_subjects
+        if variant == version:
+            assert set(training) == set(split.train_subjects) - {lost}
+            assert set(background.subject_numbers) == set(subjects) - {lost}
+            assert set(background.run_numbers) == {1}
+            assert summary["imu_sensorless_runs"] == 2
+            assert summary["imu_sensorless_seconds"] == 2 * 223 / 8
+        else:
+            np.testing.assert_array_equal(training, split.train_subjects)
+            assert set(background.subject_numbers) == set(subjects)
+            assert set(background.run_numbers) == {1, 2}
+            assert "imu_sensorless_runs" not in summary
+    output = capsys.readouterr().out
+    assert "dropped 2 runs (55.75 s) with no usable gyroscope" in output

@@ -58,6 +58,8 @@ def test_registry_contains_versions_with_the_same_background_preprocessing() -> 
         "mcunet_v3_channel-attention-dense-gated": False,
         "mcunet_v4_channel-attention-imu-clean": True,
         "mcunet_v5_channel-attention-imu-clean-gated": False,
+        "mcunet_v6_channel-attention-sensor-checked": True,
+        "mcunet_v7_channel-attention-sensor-checked-gated": False,
         "transformer_v1_patch-encoder": True,
         "transformer_v2_patch-encoder-gated": False,
         "transformer_v3_gpt2-frozen": True,
@@ -101,6 +103,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
         "unet_v19_hbo-hbr-dense-transformer-gated",
         "mcunet_v3_channel-attention-dense-gated",
         "mcunet_v5_channel-attention-imu-clean-gated",
+        "mcunet_v7_channel-attention-sensor-checked-gated",
         "transformer_v2_patch-encoder-gated", "transformer_v4_gpt2-frozen-gated",
         "transformer_v6_roberta-frozen-gated",
     }
@@ -115,7 +118,7 @@ def test_sequence_versions_opt_in_to_output_postprocessing() -> None:
 def test_existing_version_report_settings(tmp_path: Path) -> None:
     snapshot = {}
     for version in REGISTRY.versions():
-        if isinstance(version, SequenceVersion) and version.imu_clean_background:
+        if isinstance(version, SequenceVersion) and version.imu_require_sensor:
             continue
         if isinstance(version.training, LSTMTrainingConfig):
             version = replace(version, training=replace(version.training, num_workers=1))
@@ -127,7 +130,9 @@ def test_existing_version_report_settings(tmp_path: Path) -> None:
         settings["preparation"].pop("paths")
         snapshot[version.name] = settings
     fingerprint = sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
-    assert fingerprint == "be47277c0820fcaff8d2cee6c30ddcad4ae311201e3ee28afb6e175bb56b6869"
+    assert fingerprint == (
+        "0cf7dac8b4890636a82b43679a2d2a9a3d62b946536ddb2d895fa6eadf8fa0a2"
+    )
 
 
 def test_imu_clean_versions_keep_the_dense_recipe() -> None:
@@ -142,6 +147,18 @@ def test_imu_clean_versions_keep_the_dense_recipe() -> None:
         REGISTRY.lookup("mcunet_v3"), name=gated.name,
         checkpoint_source=clean.name, imu_clean_background=True,
         background_datasets=clean.background_datasets,
+    )
+
+
+def test_sensor_checked_versions_keep_the_imu_clean_recipe() -> None:
+    base = REGISTRY.lookup("mcunet_v4")
+    gated_base = REGISTRY.lookup("mcunet_v5")
+    checked = REGISTRY.lookup("mcunet_v6")
+    gated = REGISTRY.lookup("mcunet_v7")
+    assert checked == replace(base, name=checked.name, imu_require_sensor=True)
+    assert gated == replace(
+        gated_base, name=gated.name, checkpoint_source=checked.name,
+        imu_require_sensor=True,
     )
 
 
@@ -173,6 +190,8 @@ def test_broad_and_dense_hbo_hbr_unet_training_settings() -> None:
         "mcunet_v3_channel-attention-dense-gated": shared_training,
         "mcunet_v4_channel-attention-imu-clean": shared_training,
         "mcunet_v5_channel-attention-imu-clean-gated": shared_training,
+        "mcunet_v6_channel-attention-sensor-checked": shared_training,
+        "mcunet_v7_channel-attention-sensor-checked-gated": shared_training,
         "transformer_v1_patch-encoder": dense_training,
         "transformer_v2_patch-encoder-gated": dense_training,
         "transformer_v3_gpt2-frozen": dense_training,

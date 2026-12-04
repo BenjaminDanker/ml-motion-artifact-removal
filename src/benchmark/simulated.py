@@ -1,13 +1,17 @@
 """Build and cache the common simulated benchmark signal rows."""
 
+import json
 from dataclasses import dataclass, replace
+from math import ceil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
 
 from benchmark.inputs import grouped_input_id, input_id
-from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config
+from benchmark.settings import (
+    BenchmarkConfig, BenchmarkV2Config, BenchmarkV3Config, BenchmarkV7Config,
+)
 from datasets import ds006377, ds007420
 from preprocessing.dataset_loading import (
     RestingRun,
@@ -17,6 +21,7 @@ from preprocessing.dataset_loading import (
 )
 from simulation.randomized import RandomizedSimulation, simulate_randomized
 from simulation.run import simulate_run
+from training.imu_background import clean_background
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,11 @@ class SimulatedRunBenchmark(SimulatedBenchmark):
     noisy_hbr: np.ndarray
     hbr_hrf_regressors: np.ndarray
     hbr_hrf_amplitudes: np.ndarray
+
+
+@dataclass(frozen=True)
+class SensorCheckedSimulatedRun(SimulatedRunBenchmark):
+    wavelengths: np.ndarray
 
 
 SimulatedGroups = list[tuple[str, SimulatedBenchmark]]
@@ -85,7 +95,7 @@ def _simulate_run(
     hbr = result.hbr
     assert hbr is not None
     channels = run.channel_labels.size
-    return SimulatedRunBenchmark(
+    values = dict(
         **vars(result.hbo),
         time=run.time,
         subject_numbers=np.full(channels, run.subject_number),
@@ -96,6 +106,9 @@ def _simulate_run(
         hbr_hrf_regressors=hbr.hrf_regressors,
         hbr_hrf_amplitudes=hbr.hrf_amplitudes,
     )
+    if isinstance(config, BenchmarkV7Config):
+        return SensorCheckedSimulatedRun(**values, wavelengths=run.wavelengths)
+    return SimulatedRunBenchmark(**values)
 
 
 def load_simulated_benchmark(
@@ -140,16 +153,20 @@ def _load_simulated_groups(config: BenchmarkV2Config) -> tuple[SimulatedGroups, 
     datasets = (ds007420.NAME, ds006377.NAME)
     roots = {name: config.paths.dataset_root(name) for name in datasets}
     subjects = {name: config.test_subjects(name, root) for name, root in roots.items()}
-    inputs = {
-        name: rest_input_paths(
-            name, rest_run_paths(name, root, preprocessing, subjects[name])
-        )
+    paths = {
+        name: rest_run_paths(name, root, preprocessing, subjects[name])
         for name, root in roots.items()
+    }
+    inputs = {
+        name: rest_input_paths(name, runs) for name, runs in paths.items()
     }
     key = grouped_input_id(config, inputs)
     cache_file = config.paths.processed_root / config.name / f"simulated-{key}.npz"
     both = isinstance(config, BenchmarkV3Config)
     data_type = SimulatedRunBenchmark if both else SimulatedBenchmark
+    sensor_checked = isinstance(config, BenchmarkV7Config)
+    if sensor_checked:
+        data_type = SensorCheckedSimulatedRun
     if cache_file.is_file():
         with np.load(cache_file) as arrays:
             return [
@@ -162,6 +179,7 @@ def _load_simulated_groups(config: BenchmarkV2Config) -> tuple[SimulatedGroups, 
 
     rng = np.random.default_rng(config.random_seed)
     groups: SimulatedGroups = []
+    sensor_checks = {}
     for name, root in roots.items():
         runs = load_resting_state_runs(
             root, preprocessing, subjects=subjects[name], dataset=name,
@@ -172,12 +190,40 @@ def _load_simulated_groups(config: BenchmarkV2Config) -> tuple[SimulatedGroups, 
             raise ValueError(
                 f"{config.name} is missing usable {name} rest data for {missing}."
             )
+        if isinstance(config, BenchmarkV7Config):
+            rate = config.sampling_rate_hz
+            cleaned = clean_background(
+                runs, paths[name], name, ceil(config.min_clean_stretch_sec * rate),
+                require_sensor=True, imu_motion=config.imu_motion,
+            )
+            runs = cleaned.runs
+            if not runs:
+                raise ValueError(
+                    f"{config.name} has no sensor-checked {name} rest stretches "
+                    f"of at least {config.min_clean_stretch_sec:g} s."
+                )
+            sensor_checks[name] = {
+                "removed_seconds": cleaned.removed_samples / rate,
+                "removed_runs": cleaned.removed_runs,
+                "sensorless_seconds": cleaned.sensorless_samples / rate,
+                "sensorless_runs": cleaned.sensorless_runs,
+                "retained_stretches": len(runs),
+            }
         if isinstance(config, BenchmarkV3Config):
             groups.extend((name, _simulate_run(run, config, rng)) for run in runs)
         else:
             groups.extend((name, _simulate_runs([run], config, rng)) for run in runs)
-    save_simulation_arrays(cache_file, simulation_group_arrays(groups))
+    arrays = simulation_group_arrays(groups)
+    if sensor_checked:
+        arrays["sensor_checks"] = np.array(json.dumps(sensor_checks))
+    save_simulation_arrays(cache_file, arrays)
     return groups, cache_file
+
+
+def simulated_sensor_checks(cache_file: Path) -> dict[str, dict[str, int | float]]:
+    """Read the sensor-check counts recorded with the simulated inputs."""
+    with np.load(cache_file) as arrays:
+        return json.loads(arrays["sensor_checks"].item())
 
 
 def save_simulation_arrays(cache_file: Path, arrays: dict[str, np.ndarray]) -> None:

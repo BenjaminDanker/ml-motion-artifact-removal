@@ -50,6 +50,7 @@ class SequenceVersion(Version):
     motion_gate: float | None = None
     run_simulation: RunSimulationConfig | None = None
     imu_clean_background: bool = field(default=False, kw_only=True)
+    imu_require_sensor: bool = field(default=False, kw_only=True)
 
     @property
     def uses_ragged_background(self) -> bool:

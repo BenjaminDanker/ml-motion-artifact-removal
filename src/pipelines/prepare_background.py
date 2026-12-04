@@ -26,6 +26,26 @@ from training.splits import (
 )
 
 
+def _remove_empty_subjects(
+    split: SignalSplit, dataset: str, run_subjects: np.ndarray,
+) -> SignalSplit:
+    """Keep existing assignments for subjects with surviving background rows."""
+    train = split.train_subjects[np.isin(split.train_subjects, split.signal_subjects)]
+    validation = split.validation_subjects[
+        np.isin(split.validation_subjects, split.signal_subjects)
+    ]
+    if not train.size or not validation.size:
+        subset = "training" if not train.size else "validation"
+        raise ValueError(
+            f"No {dataset} {subset} subjects have sensor-checked background."
+        )
+    lost = np.setdiff1d(run_subjects, split.signal_subjects)
+    return replace(
+        split, train_subjects=train, validation_subjects=validation,
+        test_subjects=split.test_subjects[~np.isin(split.test_subjects, lost)],
+    )
+
+
 def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> None:
     """Resample each run independently and record the per-dataset splits."""
     start = perf_counter()
@@ -39,6 +59,7 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
     hbr_rows, run_numbers, channel_labels, wavelengths = [], [], [], []
     splits: dict[str, SignalSplit] = {}
     report_datasets = {}
+    require_sensor = version.imu_clean_background and version.imu_require_sensor
     if version.imu_clean_background:
         from methods.registry import REGISTRY
         from training.imu_background import clean_background
@@ -83,9 +104,25 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
             "runs": len(runs),
         }
         if version.imu_clean_background:
-            runs, removed = clean_background(runs, paths, name, crop_length, rate)
+            cleaned = clean_background(
+                runs, paths, name, crop_length, require_sensor=require_sensor
+            )
+            runs = cleaned.runs
+            if require_sensor:
+                dropped_seconds = cleaned.sensorless_samples / rate
+                report_datasets[name].update(
+                    imu_sensorless_runs=cleaned.sensorless_runs,
+                    imu_sensorless_seconds=dropped_seconds,
+                )
+                print(
+                    f"{name}: dropped {cleaned.sensorless_runs} runs "
+                    f"({dropped_seconds:.2f} s) with no usable gyroscope."
+                )
             if not runs:
+                if require_sensor:
+                    raise ValueError(f"No {name} sensor-checked runs fit a clean crop.")
                 raise ValueError(f"No {name} background runs fit a clean crop.")
+            removed = cleaned.removed_samples / rate
             report_datasets[name].update(
                 imu_removed_seconds=removed, retained_stretches=len(runs)
             )
@@ -103,6 +140,8 @@ def prepare_background(version: SequenceVersion, benchmark: BenchmarkConfig) -> 
                 subjects, split.train_fraction, split.val_fraction, split.random_seed,
                 subjects=run_subjects if version.imu_clean_background else None,
             )
+        if require_sensor:
+            splits[name] = _remove_empty_subjects(splits[name], name, run_subjects)
         report_datasets[name]["signals"] = subjects.size
         subject_numbers.extend(subjects)
         row_datasets.extend([name] * subjects.size)

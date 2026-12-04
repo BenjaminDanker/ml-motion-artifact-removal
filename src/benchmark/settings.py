@@ -127,17 +127,37 @@ class BenchmarkV6Config(BenchmarkV5Config):
         return BenchmarkV5Config(**settings)
 
 
+@dataclass(frozen=True)
+class BenchmarkV7Config(BenchmarkV6Config):
+    name: str = "benchmark_v7"
+    min_clean_stretch_sec: float = 60
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isfinite(self.min_clean_stretch_sec) or self.min_clean_stretch_sec <= 0:
+            raise ValueError("The minimum clean stretch must be finite and positive.")
+
+    def v6_config(self) -> BenchmarkV6Config:
+        """Reuse v6 settings and inputs for natural motion."""
+        settings = {
+            item.name: getattr(self, item.name) for item in fields(BenchmarkV6Config)
+        }
+        settings["name"] = BENCHMARK_V6.name
+        return BenchmarkV6Config(**settings)
+
+
 BENCHMARK_V1 = BenchmarkConfig()
 BENCHMARK_V2 = BenchmarkV2Config()
 BENCHMARK_V3 = BenchmarkV3Config()
 BENCHMARK_V4 = BenchmarkV4Config()
 BENCHMARK_V5 = BenchmarkV5Config()
 BENCHMARK_V6 = BenchmarkV6Config()
+BENCHMARK_V7 = BenchmarkV7Config()
 BENCHMARKS = {
     config.name: config
     for config in (
         BENCHMARK_V1, BENCHMARK_V2, BENCHMARK_V3,
-        BENCHMARK_V4, BENCHMARK_V5, BENCHMARK_V6,
+        BENCHMARK_V4, BENCHMARK_V5, BENCHMARK_V6, BENCHMARK_V7,
     )
 }
 

@@ -59,6 +59,8 @@ significant change from the previous version.
 | `mcunet_v3_channel-attention-dense-gated` | The mcunet v2 checkpoint with low-pass filtering and motion gating |
 | `mcunet_v4_channel-attention-imu-clean` | The mcunet v2 recipe with three background datasets and IMU-filtered rest stretches |
 | `mcunet_v5_channel-attention-imu-clean-gated` | The mcunet v4 checkpoint with low-pass filtering and motion gating |
+| `mcunet_v6_channel-attention-sensor-checked` | The mcunet v4 recipe with background runs restricted to those with usable gyroscopes |
+| `mcunet_v7_channel-attention-sensor-checked-gated` | The mcunet v6 checkpoint with low-pass filtering and motion gating |
 | `transformer_v1_patch-encoder` | A bidirectional encoder trained from scratch on overlapping time patches |
 | `transformer_v2_patch-encoder-gated` | The transformer v1 checkpoint with low-pass filtering and motion gating |
 | `transformer_v3_gpt2-frozen` | The first six layers of text-pretrained GPT-2 small with causal attention and frozen attention and feed-forward weights |
@@ -84,8 +86,8 @@ Keep the BIDS subject directories and any event sidecars together.
 | Dataset directory | Inputs | Used for |
 | --- | --- | --- |
 | `ds007420/sub-<N>/nirs/` | `*task-Rest*_nirs.snirf` and `*task-Motion_nirs.snirf` with matching events TSVs | Original training background, the real artifact banks, and all benchmarks |
-| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Training background and v2–v6 simulation |
-| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2–v6 |
+| `ds006377/sub-<N>/nirs/` (CC0) | Four NIRx resting tasks per subject, `*task-00[1-4]Resting[LR]H_run-*_nirs.snirf`, with matching events TSVs | Training background and v2–v7 simulation |
+| `ds005929/sub-<N>/ses-1/nirs/` (CC0) | `*task-MA_run-01_nirs.snirf` with matching events TSVs | Yücel 2014 induced motion in v2–v7 |
 | `rest_movie_working_memory/sub-<N>/nirs/` | Two `task-RS` and two movie runs (`task-M1CC1` and `task-M2HO1`) per subject, with gyroscopes and stimuli embedded in the SNIRF files | Resting background for the IMU-clean versions and held-out rest and movies for v6 |
 
 ds007420 uses the first embedded stimulus as the rest block when present and
@@ -137,8 +139,9 @@ that have their own training settings. It also accepts classical methods,
 the identity baseline, and `unet_v4_windowed`.
 `evaluate`, `compare`, and `all` default to `benchmark_v3`. Pass
 `--benchmark benchmark_v4` for broader simulated motion and the semi-simulated
-response recovery test. `benchmark_v5` adds response detection in real motion
-and `benchmark_v6` adds a gyroscope-marked natural motion test.
+response recovery test. `benchmark_v5` adds response detection in real motion,
+`benchmark_v6` adds a gyroscope-marked natural motion test, and `benchmark_v7`
+checks the simulated backgrounds and ds007420 movement labels with gyroscopes.
 `benchmark_v1` and `benchmark_v2` are also selectable.
 Learned versions need a checkpoint trained at the benchmark sampling rate
 from the current prepared split. `all` runs preparation and evaluation, with
@@ -330,6 +333,16 @@ gets its own run number for crop sampling. Preparation reports the seconds
 removed per dataset, including discarded short stretches. The option defaults
 to off. The gated `mcunet_v5_channel-attention-imu-clean-gated` reuses the v4
 checkpoint. Both versions are registered.
+
+`imu_require_sensor=True` drops rest runs without a usable gyroscope when
+`imu_clean_background` is enabled. It defaults to off. Preparation reports the
+number and duration of these runs for each dataset. If a subject loses all its
+background rows, its split slot is dropped without reassigning any subjects.
+Preparation raises an error if a dataset loses its entire training or validation
+subset. `mcunet_v6_channel-attention-sensor-checked` uses the v4 recipe with both
+options enabled. `mcunet_v7_channel-attention-sensor-checked-gated` uses the v6
+checkpoint with the same filter and gate as mcunet v5. Both versions are
+registered.
 
 The patch models embed overlapping 16-sample patches every eight samples.
 A transposed convolution reconstructs the HbO and HbR artifacts at the
@@ -564,6 +577,29 @@ The natural-motion runs also receive the v4 amplitude-recovery and v5
 detection tests using separate seeded designs for each. The report and
 comparison show pooled scores and separate results for rest and movie.
 Output HbR scores appear for methods that return HbR.
+
+## benchmark_v7
+
+V7 keeps the v6 parts, seeds, and metrics. For simulated HbO and HbR, it checks
+held-out ds007420 and ds006377 rest recordings with the training background's
+gyroscope rule. It removes samples within three seconds of the dilated IMU
+mask and keeps each remaining stretch of at least `min_clean_stretch_sec`
+(60 seconds by default). Each stretch is simulated independently. Runs without
+a usable gyroscope are dropped. The simulated inputs have a separate cache.
+
+In ds007420 motion runs, a sample counts as movement if either the instructed
+event windows or the gyroscope mask mark it. Quiet samples must be farther than
+`quiet_margin_sec` from both. The real-motion metrics use these masks. The
+amplitude-recovery and detection tests retain the seeded response timing and fit
+on samples labeled movement or quiet. A run without a usable gyroscope uses its
+event markers. The ds005929 and natural-motion tests use the same inputs and
+scoring as v6.
+
+The evaluation report gives the seconds and whole runs removed from the simulated
+backgrounds for each dataset, including how many lacked a usable gyroscope.
+It also gives the movement seconds added by the gyroscope for each ds007420
+motion run and in total. Compare uses the v6 columns with sensor-checked labels
+for the affected parts.
 
 ## Outputs
 

@@ -13,6 +13,7 @@ from benchmark.settings import (
     BenchmarkV4Config,
     BenchmarkV5Config,
     BenchmarkV6Config,
+    BenchmarkV7Config,
     benchmark_settings,
 )
 from datasets import ds007420
@@ -52,6 +53,18 @@ _IMU_CODE_DIGEST_ALIASES = {
         "76958ad2c42eaa62040b841fcdf35b02a2efb440bcf5ee42ca27065884e98787",
 }
 
+# Sensor checks are opt-in. Keep the original digests for v3 through v6.
+_SENSOR_CHECK_CODE_DIGEST_ALIASES = {
+    "6a4c242d2f4abce68b92875bb85bda28ba664f6c459502e2ea59d943863ca19d":
+        "f476026537f0ee07049db69ae46e1fb5d72e2c51a682446f2729cb1f3bf438a2",
+    "66f4ab56830ab4131962e8a012eb54493e6b102226836f905bca6e039f7427b6":
+        "34885c7e503ee09845564382addd8d22dede92460dcf01b7a010afc25791d8f6",
+    "a9b9217a21e68334c73b98ec1e1ca89eacba4edcf30c3e5686d1e292aa67680d":
+        "68954a572503cf8478b5f89ce5263700824fe9c715f0b8a846ccf40a03c99990",
+    "4adfadd1040a34ef79b5d713576674c24783ea12d18153b43199b15d9df0902b":
+        "ba68cacc9c26448833138e5ca2c5525b11b153507451d66905aa2abfc6bf75e5",
+}
+
 
 def _simulation_code_digest(config: BenchmarkConfig) -> str:
     """Change the fingerprint when the simulation code changes."""
@@ -80,8 +93,13 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
             "datasets/imu.py",
         ):
             digest.update((source / name).read_bytes())
-        return digest.hexdigest()
+        if isinstance(config, BenchmarkV7Config):
+            digest.update((source / "training/imu_background.py").read_bytes())
+            return digest.hexdigest()
+        code_id = digest.hexdigest()
+        return _SENSOR_CHECK_CODE_DIGEST_ALIASES.get(code_id, code_id)
     code_id = digest.hexdigest()
+    code_id = _SENSOR_CHECK_CODE_DIGEST_ALIASES.get(code_id, code_id)
     code_id = _IMU_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if isinstance(config, BenchmarkV4Config) and not isinstance(
         config, BenchmarkV5Config

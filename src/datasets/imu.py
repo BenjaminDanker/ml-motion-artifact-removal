@@ -30,7 +30,10 @@ class IMUMotionConfig:
                 )
 
 
-def gyroscopes(aux: Mapping[str, "DataArray"], time: np.ndarray) -> list[np.ndarray]:
+def gyroscopes(
+    aux: Mapping[str, "DataArray"], time: np.ndarray, *,
+    skip_invalid: bool = False,
+) -> list[np.ndarray]:
     """Interpolate complete XYZ sensors to the native fNIRS timestamps."""
     groups: dict[int, dict[str, DataArray]] = {}
     for name, values in aux.items():
@@ -53,6 +56,8 @@ def gyroscopes(aux: Mapping[str, "DataArray"], time: np.ndarray) -> list[np.ndar
                 speed.size != native_time.size
                 or not np.isfinite(native_time).all() or not np.isfinite(speed).all()
             ):
+                if skip_invalid:
+                    break
                 raise ValueError(f"Invalid gyroscope trace {trace.name!r}.")
             if np.any(np.diff(native_time) <= 0):
                 native_time, indices = np.unique(native_time, return_index=True)
@@ -96,14 +101,15 @@ def motion_mask(
 
 
 def recording_motion(
-    recording: "Recording", config: IMUMotionConfig = IMUMotionConfig(),
+    recording: "Recording", config: IMUMotionConfig = IMUMotionConfig(), *,
+    skip_invalid: bool = False,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Return native fNIRS times in seconds and the dilated IMU mask."""
     from cedalion import units
 
     native_time = recording["amp"].time.to_numpy()
     time = (native_time * units.Unit(recording.meta_data["TimeUnit"])).m_as("s")
-    sensors = gyroscopes(recording.aux_ts, native_time)
+    sensors = gyroscopes(recording.aux_ts, native_time, skip_invalid=skip_invalid)
     return time, motion_mask(sensors, time, config) if sensors else None
 
 

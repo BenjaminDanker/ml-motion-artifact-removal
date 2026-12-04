@@ -4,7 +4,7 @@ import numpy as np
 from scipy.stats import rankdata
 
 from benchmark.motion import ChromophoreMotionRecording
-from benchmark.semi_simulated import InjectedResult, fit_response_glm, response_glm
+from benchmark.semi_simulated import InjectedResult, fit_response_glm, response_fit
 
 DetectionSamples = dict[str, dict[str, np.ndarray]]
 
@@ -38,16 +38,22 @@ def detection_samples(
         (denoised, denoised_hbr), (injection.denoised, injection.denoised_hbr),
         injection.design.regressors, injection.design.amplitudes, strict=True,
     ):
-        regressor = regressor[start:]
-        reference = reference[:, start:]
+        fit = response_fit(recording, regressor, start)
+        if fit is None:
+            for values in scores.values():
+                values[chromophore] = np.empty((2, 0))
+            continue
+        rows, design = fit
+        regressor = regressor[rows]
+        reference = reference[:, rows]
         uncorrected = (reference + amplitude[:, None] * regressor, reference)
         output = (
-            (injected[:, start:], plain[:, start:])
+            (injected[:, rows], plain[:, rows])
             if plain is not None and injected is not None else ()
         )
         signals = uncorrected + output
         statistics = sign * _response_t_statistics(
-            response_glm(regressor), np.concatenate(signals),
+            design, np.concatenate(signals),
         ).reshape(len(signals), amplitude.size)
         scores["uncorrected"][chromophore] = statistics[:2]
         scores["output"][chromophore] = (
