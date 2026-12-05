@@ -53,14 +53,14 @@ uv run main.py denoise tddr_v1_cedalion data/examples/ds007420/sub-174/ses-03/ni
 
 The output directory `results/tddr_v1_cedalion/denoised/` contains the denoised signals (`.npz`) and a plot (`.png`). Replace the sample path with your own SNIRF file or folder.
 
-To run a learned method on the same sample, download its checkpoint from the Hugging Face release. Replace `OWNER/REPO` with the release repository ID.
+To run a learned method on the same sample, download its checkpoint from [Hugging Face](https://huggingface.co/SilverJunk08/ml-motion-artifact-removal).
 
 ```bash
-uv run main.py model download mcunet_v2 --repository OWNER/REPO
+uv run main.py model download mcunet_v2
 uv run main.py denoise mcunet_v2 data/examples/ds007420
 ```
 
-Use `uv run main.py model download all --repository OWNER/REPO` to fetch the entire checkpoint collection.
+Use `uv run main.py model download all` for every checkpoint. The [GitHub Release](https://github.com/BenjaminDanker/ml-motion-artifact-removal/releases/tag/v0.1.0) has the complete backup ZIP.
 
 Download the full dataset, prepare and train an LSTM, then evaluate it on the single-dataset benchmark:
 
@@ -74,7 +74,7 @@ uv run main.py compare lstm_v1_last-sample --benchmark benchmark_v1
 
 Training and evaluation write to `results/lstm_v1_last-sample/`. The `compare` command writes `results/comparison_benchmark_v1.md`.
 
-Run `prepare` before evaluating a downloaded checkpoint so evaluation can check for overlap with the benchmark subjects.
+Run `prepare` before evaluating a downloaded checkpoint so evaluation can check for overlap with the benchmark subjects. Browse the full results and plots in the [v7 leaderboard](https://benjamindanker.github.io/ml-motion-artifact-removal/).
 
 ## Configuration
 

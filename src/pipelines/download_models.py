@@ -16,6 +16,8 @@ from urllib.request import urlopen
 from methods.registry import REGISTRY
 
 MAX_CONCURRENT_DOWNLOADS = 4
+RELEASE_REPOSITORY = "SilverJunk08/ml-motion-artifact-removal"
+RELEASE_REVISION = "9bd173c285130286e300cb45c1a6fa5487c4b895"
 
 
 class CheckpointEntry(TypedDict):
@@ -49,7 +51,7 @@ def _install_checkpoint(
         )
     if release_url is None:
         raise ValueError(
-            "Specify the public Hugging Face repository with --repository OWNER/REPO."
+            f"{destination} is missing. Use --repository {RELEASE_REPOSITORY} to download it."
         )
 
     url = f"{release_url}/results/{name}/model.pt"
@@ -91,19 +93,17 @@ def main(arguments: list[str], manifest_path: Path) -> None:
 
         release_url = None
         manifest: CheckpointManifest
-        if args.repository:
-            if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repository, re.ASCII):
-                raise ValueError("Use --repository OWNER/REPO.")
-            revision = quote(args.revision or "main", safe="")
-            release_url = f"https://huggingface.co/{args.repository}/resolve/{revision}"
-            with urlopen(f"{release_url}/model-checkpoints.json", timeout=60) as response:
-                manifest = json.load(response)
-        elif manifest_path.is_file():
+        if args.repository is None and args.revision is None and manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text())
         else:
-            raise ValueError(
-                "Specify the public Hugging Face repository with --repository OWNER/REPO."
-            )
+            repository = args.repository or RELEASE_REPOSITORY
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+                raise ValueError("Use --repository OWNER/REPO.")
+            default_revision = RELEASE_REVISION if repository == RELEASE_REPOSITORY else "main"
+            revision = quote(args.revision or default_revision, safe="")
+            release_url = f"https://huggingface.co/{repository}/resolve/{revision}"
+            with urlopen(f"{release_url}/model-checkpoints.json", timeout=60) as response:
+                manifest = json.load(response)
 
         entries = manifest["checkpoints"]
         if args.target == "all":
