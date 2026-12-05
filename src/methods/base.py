@@ -164,7 +164,8 @@ class Version(ABC):
             command = f"uv run main.py train {self.checkpoint_version}"
             raise FileNotFoundError(
                 f"Checkpoint file is missing at {self.checkpoint_file}. "
-                f"Run `{command}` to create it."
+                f"Run `uv run main.py model download {self.checkpoint_version}` "
+                f"to install released weights, or `{command}` to train locally."
             )
 
     @abstractmethod

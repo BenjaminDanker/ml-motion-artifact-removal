@@ -8,9 +8,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 
 def main() -> None:
+    project = Path(__file__).resolve().parent
+    if sys.argv[1:2] == ["model"]:
+        from pipelines import download_models
+
+        manifest = project / "results" / "model-checkpoints.json"
+        download_models.main(sys.argv[2:], manifest)
+        return
+    if sys.argv[1:2] == ["data"]:
+        from pipelines import download_data
+
+        download_data.main(sys.argv[2:], project)
+        return
+
     from benchmark.settings import BENCHMARKS, BENCHMARK_V3
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Use `uv run main.py model download VERSION_OR_ALL` to install checkpoints "
+            "or `uv run main.py data download TARGET` to fetch recordings."
+        ),
+    )
     parser.add_argument(
         "stage",
         choices=["prepare", "train", "evaluate", "compare", "denoise", "all", "list"],
