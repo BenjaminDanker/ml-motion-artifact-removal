@@ -11,9 +11,8 @@
 *.ckpt
 
 /motion-artifact-removal-paper.pdf
-/gpu.env
-/gpu-check.sh
-/REPORT.md
+/HISTORY.md
+/README copy.md
 /docs/
 
 # ---------------------------------------------------------------------------
@@ -64,4 +63,3 @@ desktop.ini
 
 # Logs
 *.log
-/gpu-job.sh
