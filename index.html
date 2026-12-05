@@ -117,7 +117,7 @@ tbody tr:hover td.sticky { color: var(--accent); }
       <label for="plot-kind">Example
         <select id="plot-kind"><option value="simulated">Simulated motion</option><option value="real">Real motion</option></select>
       </label>
-      <label for="plot-aligned"><input type="checkbox" id="plot-aligned"> Baseline alignment</label>
+      <label for="plot-aligned"><input type="checkbox" id="plot-aligned" checked> Baseline alignment</label>
     </div>
     <figure><img id="plot-image" alt=""><figcaption id="plot-caption"></figcaption></figure>
   </dialog>
@@ -161,7 +161,7 @@ tbody tr:hover td.sticky { color: var(--accent); }
     dialog.dataset.version = version;
     document.getElementById("plot-title").textContent = label;
     plotKind.value = "simulated";
-    plotAligned.checked = false;
+    plotAligned.checked = plotAligned.defaultChecked;
     renderPlot();
     dialog.showModal();
   }
