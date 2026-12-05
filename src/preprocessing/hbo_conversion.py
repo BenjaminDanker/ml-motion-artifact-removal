@@ -2,7 +2,7 @@
 
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +13,7 @@ from cedalion.sigproc import frequency, motion_correct, quality
 
 from config import PreprocessingConfig
 from datasets import ds007420
+from datasets.imu import recording_motion, resample_motion
 
 
 class RecordingTooShortError(ValueError):
@@ -28,6 +29,7 @@ class HemoglobinRecording:
     hbr: np.ndarray
     channel_labels: np.ndarray
     wavelengths: np.ndarray
+    movement: np.ndarray | None = None
 
 
 def _prune_channels(
@@ -153,7 +155,7 @@ def convert_recording_to_hbo(
 
 def convert_recording_to_hemoglobin(
     path: Path, config: PreprocessingConfig = PreprocessingConfig(),
-    *, reader: Callable[[Path], Recording] | None = None,
+    *, reader: Callable[[Path], Recording] | None = None, include_motion: bool = False,
 ) -> HemoglobinRecording | None:
     """Return both chromophores from the full recording."""
     recording, amplitudes = _load_amplitudes(path, reader)
@@ -167,7 +169,7 @@ def convert_recording_to_hemoglobin(
         )
 
     try:
-        return _preprocess_recording(recording, amplitudes, time, config)
+        converted = _preprocess_recording(recording, amplitudes, time, config)
     except ValueError as error:
         # SciPy reports insufficient samples in the preprocessing filters.
         message = str(error)
@@ -176,6 +178,13 @@ def convert_recording_to_hemoglobin(
                 "Too few samples for HbO preprocessing."
             ) from error
         raise
+
+    if include_motion and converted is not None:
+        native, mask = recording_motion(recording, skip_invalid=True)
+        if mask is not None:
+            motion = resample_motion(converted.time + native[0], native, mask)
+            converted = replace(converted, movement=motion)
+    return converted
 
 
 def preprocess_amplitudes(

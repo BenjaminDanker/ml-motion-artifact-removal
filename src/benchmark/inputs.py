@@ -65,6 +65,22 @@ _SENSOR_CHECK_CODE_DIGEST_ALIASES = {
         "ba68cacc9c26448833138e5ca2c5525b11b153507451d66905aa2abfc6bf75e5",
 }
 
+# Optional inference-only motion metadata and discovery of native BIDS session
+# directories leave the resolved legacy inputs unchanged. Paths and contents
+# are still fingerprinted separately, including when using a new layout.
+_BIDS_LAYOUT_CODE_DIGEST_ALIASES = {
+    "cea5f98e34d54f85b14379e13cda5ec1815e3b00a0f907c9245f4330dd520c5f":
+        "6a4c242d2f4abce68b92875bb85bda28ba664f6c459502e2ea59d943863ca19d",
+    "06aaf4c63287a143a01677e0fa69033a876952019ff9889f228441ee06e02885":
+        "66f4ab56830ab4131962e8a012eb54493e6b102226836f905bca6e039f7427b6",
+    "ac695b09f7150ce0cfbd48b0401ecff4377d46cc087d1f6fe97247e349ca581a":
+        "a9b9217a21e68334c73b98ec1e1ca89eacba4edcf30c3e5686d1e292aa67680d",
+    "8f88e4e5d45d016b9bb2bd33d0765d39bd24d70a903162970b7f388a7a7eb075":
+        "4adfadd1040a34ef79b5d713576674c24783ea12d18153b43199b15d9df0902b",
+    "370c55ecc350bb6c9597cb08f7ed67f9cd2f984c7c5c0810cafeb9a54f009171":
+        "eb7d6044e2ec11d28f26967c433094dae7faf34a6492aeca0e3bb15b3aa36f60",
+}
+
 
 def _simulation_code_digest(config: BenchmarkConfig) -> str:
     """Change the fingerprint when the simulation code changes."""
@@ -95,11 +111,13 @@ def _simulation_code_digest(config: BenchmarkConfig) -> str:
             digest.update((source / name).read_bytes())
         if isinstance(config, BenchmarkV7Config):
             digest.update((source / "training/imu_background.py").read_bytes())
-            return digest.hexdigest()
-        code_id = digest.hexdigest()
-        return _SENSOR_CHECK_CODE_DIGEST_ALIASES.get(code_id, code_id)
     code_id = digest.hexdigest()
+    code_id = _BIDS_LAYOUT_CODE_DIGEST_ALIASES.get(code_id, code_id)
+    if isinstance(config, BenchmarkV7Config):
+        return code_id
     code_id = _SENSOR_CHECK_CODE_DIGEST_ALIASES.get(code_id, code_id)
+    if isinstance(config, BenchmarkV6Config):
+        return code_id
     code_id = _IMU_CODE_DIGEST_ALIASES.get(code_id, code_id)
     if isinstance(config, BenchmarkV4Config) and not isinstance(
         config, BenchmarkV5Config

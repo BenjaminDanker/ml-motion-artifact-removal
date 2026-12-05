@@ -17,20 +17,21 @@ MOTION_PATTERN = "*task-Motion_nirs.snirf"
 MOTION_WINDOW_SEC = (-1, 6)
 TEST_SUBJECTS = (171, 182)
 SAMPLING_RATE_HZ = 1 / 0.114688
+RECORDING_FOLDERS = ("nirs", "ses-*/nirs")
 
 
 def rest_runs(
     root: Path, subjects: Sequence[int] | None = None, pattern: str = REST_PATTERN
 ) -> list[RunPath]:
     """Discover the Rest and Resting runs."""
-    return find_runs(root, "nirs", pattern, subjects)
+    return find_runs(root, RECORDING_FOLDERS, pattern, subjects)
 
 
 def motion_runs(
     root: Path, subjects: Sequence[int], pattern: str = MOTION_PATTERN
 ) -> list[RunPath]:
     """Discover the induced-motion runs."""
-    return find_runs(root, "nirs", pattern, subjects)
+    return find_runs(root, RECORDING_FOLDERS, pattern, subjects)
 
 
 def rest_block(recording: "Recording") -> tuple[float, float] | None:

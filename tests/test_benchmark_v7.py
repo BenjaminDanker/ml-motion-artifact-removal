@@ -35,6 +35,7 @@ def test_v7_input_id_uses_relative_paths_and_file_contents(tmp_path: Path) -> No
     original = replace(BENCHMARK_V7, paths=PathsConfig(raw_data_dir=first))
     copied = replace(BENCHMARK_V7, paths=PathsConfig(raw_data_dir=second))
     expected = input_id(original, (first / name for name in names))
+    assert expected == "7859c007820a"
     paths = [second / name for name in names]
     assert input_id(copied, paths) == expected
     paths[1].write_bytes(b"onset\n13\n")

@@ -1,14 +1,23 @@
 """Save benchmark predictions and plot one example from each part."""
 
+from collections.abc import Iterable
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 
 from benchmark.evaluation import MotionResult
 from benchmark.natural_motion import NaturalMotionRun
 from benchmark.settings import BenchmarkConfig, BenchmarkV2Config, BenchmarkV6Config
 from benchmark.simulated import SimulatedGroups, simulation_group_arrays
+from evaluation.baseline import align_baseline, premotion_window
 from methods.base import Version
 from visualization.plots import plot_denoising_example, plot_motion_example
+
+
+MotionPlotRun = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]
+MotionPlotTrace = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]
 
 
 def save_outputs(
@@ -99,11 +108,113 @@ def save_outputs(
     real_example.savefig(
         version.results_dir / f"example_real_motion_{config.name}.png", dpi=150
     )
+    if config.name == "benchmark_v7":
+        save_simulated_baseline_example(
+            version.results_dir, version.family.upper(), config.skip_leading_samples,
+            simulated.time, simulated.noisy_signals[row], denoised[group][row],
+            simulated.clean_signals[row], simulated.artifact_event_mask[row],
+        )
+        save_real_baseline_example(
+            version.results_dir, version.family.upper(), config.skip_leading_samples,
+            (recording.time, recording.reference[channel], result.denoised[channel],
+             recording.movement, location),
+            (
+                (item.recording.time, item.recording.reference, item.denoised,
+                 item.recording.movement, item.recording.channel_labels,
+                 f"{item.run.dataset} · Subject {item.run.subject}, run {item.run.run}")
+                for item in motion
+            ),
+        )
     if version.evaluation.show_plots:
         plt.show()
     else:
         plt.close(example)
         plt.close(real_example)
+
+
+def save_simulated_baseline_example(
+    directory: Path, label: str, skip: int, time: np.ndarray, noisy: np.ndarray,
+    prediction: np.ndarray, clean: np.ndarray, events: np.ndarray,
+) -> None:
+    aligned, status, window = _example_alignment(time, noisy, prediction, events, skip)
+    figure = plot_denoising_example(time, noisy, aligned, clean, events, label)
+    _finish_baseline_plot(
+        figure, directory / "example_denoising_benchmark_v7_baseline_aligned.png",
+        time, window, status, "noisy input",
+    )
+
+
+def save_real_baseline_example(
+    directory: Path, label: str, skip: int, original: MotionPlotTrace,
+    runs: Iterable[MotionPlotRun],
+) -> None:
+    time, reference, prediction, movement, location = original
+    aligned, status, window = _example_alignment(time, reference, prediction, movement, skip)
+    if window is None:
+        alternate = _alternate_motion_trace(runs, skip)
+        if alternate is not None:
+            time, reference, prediction, movement, location = alternate
+            aligned, status, window = _example_alignment(time, reference, prediction, movement, skip)
+            status = f"{status} · alternate real-motion example"
+    figure = plot_motion_example(
+        time, reference, prediction, movement, location, label,
+        baseline_aligned=aligned if window is not None else None,
+    )
+    _finish_baseline_plot(
+        figure, directory / "example_real_motion_benchmark_v7_baseline_aligned.png",
+        time, window, status, "low-pass reference",
+    )
+
+
+def _alternate_motion_trace(
+    runs: Iterable[MotionPlotRun], skip: int,
+) -> MotionPlotTrace | None:
+    """Choose the largest reference change among channels with eligible baselines."""
+    best = None
+    best_change = -np.inf
+    for time, reference, prediction, movement, channels, location in runs:
+        window = premotion_window(time, movement, start=skip)
+        if window is None:
+            continue
+        _, _, valid = align_baseline(reference, prediction, window)
+        if not valid.any():
+            continue
+        changes = np.where(valid, np.abs(np.diff(reference, axis=-1)).max(axis=-1), -np.inf)
+        channel = int(np.argmax(changes))
+        if changes[channel] > best_change:
+            best_change = changes[channel]
+            best = (
+                time, reference[channel], prediction[channel], movement,
+                f"{location}, channel {channels[channel]}",
+            )
+    return best
+
+
+def _finish_baseline_plot(
+    figure: Figure, path: Path, time: np.ndarray, window: slice | None, status: str, anchor: str,
+) -> None:
+    figure.suptitle(status)
+    if window is not None:
+        figure.axes[0].axvspan(
+            time[window.start], time[window.stop - 1], color="tab:green",
+            alpha=0.14, label=f"Baseline window ({anchor})",
+        )
+        figure.axes[0].legend()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
+def _example_alignment(
+    time: np.ndarray, reference: np.ndarray, prediction: np.ndarray,
+    movement: np.ndarray, skip: int,
+) -> tuple[np.ndarray, str, slice | None]:
+    window = premotion_window(time, movement, start=skip)
+    if window is None:
+        return prediction, "Baseline skipped · no usable pre-motion window", None
+    aligned, offset, valid = align_baseline(reference, prediction, window)
+    if not valid:
+        return prediction, "Baseline skipped · unstable reference window", None
+    return aligned, f"Baseline aligned · applied shift {-offset:+.2e} M·mm", window
 
 
 def _motion_arrays(motion: list[MotionResult]) -> dict[str, np.ndarray]:

@@ -102,11 +102,14 @@ def plot_motion_example(
     movement: np.ndarray,
     title: str,
     method_label: str,
+    *, baseline_aligned: np.ndarray | None = None,
 ) -> Figure:
     """Plot a real-motion channel and shade its movement windows."""
     figure, ax = plt.subplots(figsize=(12, 4), layout="constrained")
     ax.plot(time, reference, label="Low-pass reference", alpha=0.7)
     ax.plot(time, denoised, label=f"Denoised ({method_label})", linewidth=2)
+    if baseline_aligned is not None:
+        ax.plot(time, baseline_aligned, label="Denoised, baseline aligned", linewidth=2)
     _shade_events(ax, time, movement, "Movement windows")
     ax.set(xlabel="Time (s)", ylabel="HbO (M·mm)", title=title)
     ax.legend()
@@ -120,9 +123,11 @@ def plot_recording_denoising(
     denoised_hbo: np.ndarray,
     channel_labels: np.ndarray,
     method_label: str,
+    *, channel: int | None = None,
 ) -> Figure:
     """Compare the inputs and outputs for the channel with the largest RMS change."""
-    channel = np.argmax(np.mean((denoised_hbo - preprocessed_hbo) ** 2, axis=0))
+    if channel is None:
+        channel = int(np.argmax(np.mean((denoised_hbo - preprocessed_hbo) ** 2, axis=0)))
     figure, ax = plt.subplots(figsize=(12, 4), layout="constrained")
     ax.plot(time, preprocessed_hbo[:, channel], label="Preprocessed", alpha=0.7)
     ax.plot(time, denoised_hbo[:, channel], label=f"Denoised ({method_label})", linewidth=2)

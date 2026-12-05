@@ -7,6 +7,8 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 
+from datasets.imu import resample_motion
+from evaluation.baseline import align_baseline, premotion_window
 from methods.base import Denoiser, Version
 from preprocessing.hbo_conversion import (
     RecordingTooShortError,
@@ -52,7 +54,9 @@ def main(
     for path in recordings:
         recording_start = perf_counter()
         try:
-            converted = convert_recording_to_hemoglobin(path, config.preprocessing)
+            converted = convert_recording_to_hemoglobin(
+                path, config.preprocessing, include_motion=True,
+            )
         except RecordingTooShortError as error:
             print(f"Skipped {path}: {error}")
             continue
@@ -99,8 +103,7 @@ def main(
             "preprocessed_hbr": preprocessed_hbr,
             "denoised_hbr": corrected_hbr.T,
         }
-        np.savez(
-            output,
+        arrays = dict(
             time=time,
             channel_labels=channel_labels,
             preprocessed_hbo=preprocessed_hbo,
@@ -108,12 +111,24 @@ def main(
             sampling_rate_hz=sampling_rate_hz,
             **hbr_output,
         )
+        np.savez(output, **arrays)
         figure = plot_recording_denoising(
             time, preprocessed_hbo, denoised_hbo, channel_labels, version.family.upper()
         )
         figure.savefig(output.with_suffix(".png"), dpi=150)
         if not config.show_plots:
             plt.close(figure)
+        if converted.movement is None:
+            print("Baseline alignment skipped: no usable gyroscope.")
+        else:
+            movement = resample_motion(time, source_time, converted.movement)
+            window = premotion_window(time, movement, start=int(np.searchsorted(time, 2)))
+            if window is None:
+                print("Baseline alignment skipped: no usable pre-motion window.")
+            else:
+                _save_baseline_companion(
+                    output, arrays, window, version.family.upper(), config.show_plots,
+                )
         saved[path.stem] = path
         print(
             f"Denoised {path}: {channel_labels.size} channels, {time.size} samples "
@@ -123,6 +138,41 @@ def main(
     print(f"Denoising took {perf_counter() - start:.2f} s on {method.device}.")
     if config.show_plots and saved:
         plt.show()
+
+
+def _save_baseline_companion(
+    output: Path, arrays: dict, window: slice, label: str, show_plots: bool,
+) -> None:
+    companion = dict(arrays)
+    for chromophore in ("hbo", "hbr"):
+        key = f"denoised_{chromophore}"
+        if key not in arrays:
+            continue
+        aligned, offsets, valid = align_baseline(
+            arrays[f"preprocessed_{chromophore}"].T, arrays[key].T, window,
+        )
+        companion[key] = aligned.T
+        companion[f"baseline_offset_{chromophore}_m_mm"] = offsets
+        companion[f"baseline_applied_{chromophore}"] = valid
+    if not any(companion[key].any() for key in companion if key.startswith("baseline_applied_")):
+        print("Baseline alignment skipped: no stable channel in the reference window.")
+        return
+    companion["baseline_window_samples"] = [window.start, window.stop]
+    companion["baseline_reference"] = "early gyroscope-quiet preprocessed input"
+    path = output.with_stem(f"{output.stem}_baseline_aligned")
+    np.savez(path, **companion)
+    channel = int(np.argmax(np.mean(
+        (arrays["denoised_hbo"] - arrays["preprocessed_hbo"]) ** 2, axis=0,
+    )))
+    status = "baseline aligned" if companion["baseline_applied_hbo"][channel] else "baseline skipped"
+    figure = plot_recording_denoising(
+        arrays["time"], arrays["preprocessed_hbo"], companion["denoised_hbo"],
+        arrays["channel_labels"], f"{label}, {status}", channel=channel,
+    )
+    figure.savefig(path.with_suffix(".png"), dpi=150)
+    if not show_plots:
+        plt.close(figure)
+    print(f"Saved {path}.")
 
 
 def _sampling_rate_problem(

@@ -19,6 +19,10 @@ def test_ds007420_discovers_rest_and_motion_by_numeric_subject(tmp_path: Path) -
         path = tmp_path / f"sub-{subject}/nirs/task-{task}_nirs.snirf"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
+    nested = tmp_path / "sub-20/ses-03/nirs/sub-20_ses-03_task-Motion_nirs.snirf"
+    nested.parent.mkdir(parents=True)
+    nested.touch()
+    assert ds007420.motion_runs(tmp_path, [20]) == [(20, 1, nested)]
     assert [(subject, run) for subject, run, _ in ds007420.rest_runs(tmp_path)] == [
         (3, 1), (20, 1),
     ]

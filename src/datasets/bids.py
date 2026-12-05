@@ -24,17 +24,22 @@ def subject_numbers(root: Path) -> tuple[int, ...]:
 
 def find_runs(
     root: Path,
-    folder_pattern: str,
+    folder_pattern: str | tuple[str, ...],
     file_pattern: str,
     subjects: Sequence[int] | None = None,
 ) -> list[RunPath]:
     """Find recordings in numeric subject order and number runs per subject."""
+    patterns = (folder_pattern,) if isinstance(folder_pattern, str) else folder_pattern
     return [
         (subject, run, path)
         for subject, folder in _subject_folders(root)
         if subjects is None or subject in subjects
         for run, path in enumerate(
-            sorted(folder.glob(f"{folder_pattern}/{file_pattern}")), start=1
+            sorted(
+                path for pattern in patterns
+                for path in folder.glob(f"{pattern}/{file_pattern}")
+            ),
+            start=1,
         )
     ]
 
