@@ -6,7 +6,7 @@ die() { printf 'gpu-run: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'HELP'
-Usage: scripts/gpu-run COMMAND [OPTIONS]
+Usage: scripts/gpu-run.sh COMMAND [OPTIONS]
 
   search                         List matching GPU offers
   up [OFFER]                     Rent an offer and wait for SSH
@@ -185,7 +185,7 @@ lock_state() {
 }
 
 load_instance() {
-  [[ -f "$STATE/instance_id" ]] || die "no instance; run 'gpu-run up' first"
+  [[ -f "$STATE/instance_id" ]] || die "no instance; run 'scripts/gpu-run.sh up' first"
   INSTANCE_ID="$(cat "$STATE/instance_id")"
   SSH_HOST="$(cat "$STATE/ssh_host")"
   SSH_PORT="$(cat "$STATE/ssh_port")"
@@ -208,12 +208,12 @@ banner() {
   rate="$(cat "$STATE/rate" 2>/dev/null || echo 0)"
   spent="$(python3 -c "print(round(($now - $(cat "$STATE/started_at" 2>/dev/null || echo "$now")) / 3600 * $rate, 2))")"
   if (( left <= 0 )); then
-    echo "gpu-run: instance $(cat "$STATE/instance_id") lease EXPIRED; reap will destroy it. Run 'gpu-run extend' to keep it." >&2
+    echo "gpu-run: instance $(cat "$STATE/instance_id") lease EXPIRED; reap will destroy it. Run 'scripts/gpu-run.sh extend' to keep it." >&2
     return 0
   fi
   mins=$(( left / 60 ))
   (( mins < 30 )) && warn=" (under 30 min left)"
-  echo "gpu-run: instance $(cat "$STATE/instance_id") ($REPO) has ${mins} min left${warn}, about \$${spent} spent at \$${rate}/hr. 'gpu-run extend' adds ${GPU_LEASE_HOURS} h." >&2
+  echo "gpu-run: instance $(cat "$STATE/instance_id") ($REPO) has ${mins} min left${warn}, about \$${spent} spent at \$${rate}/hr. 'scripts/gpu-run.sh extend' adds ${GPU_LEASE_HOURS} h." >&2
 }
 
 cmd_search() {
@@ -229,7 +229,7 @@ for r in rows:
 
 cmd_up() {
   lock_state
-  [[ -f "$STATE/instance_id" ]] && die "already have instance $(cat "$STATE/instance_id"); run 'gpu-run down' first"
+  [[ -f "$STATE/instance_id" ]] && die "already have instance $(cat "$STATE/instance_id"); run 'scripts/gpu-run.sh down' first"
   local offer="${1:-$GPU_OFFER}"
   if [[ -z "$offer" ]]; then
     offer="$(vastai search offers "$GPU_QUERY" --storage "$GPU_DISK" -o dph --raw | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["id"] if r else "")')"
@@ -309,7 +309,7 @@ cmd_sync() {
   find_raw_datasets
   load_instance
   remote "mkdir -p $REMOTE_DIR"
-  rsync_up scripts/gpu-run src main.py pyproject.toml uv.lock "${datasets[@]}"
+  rsync_up scripts/gpu-run.sh src main.py pyproject.toml uv.lock "${datasets[@]}"
 }
 
 cmd_setup() {
@@ -406,7 +406,7 @@ cmd_run() {
   done <<< "$plan"
 
   printf '%s\n' "$plan" | remote "cat > $REMOTE_DIR/gpu-plan.tsv"
-  printf -v command '%q ' bash scripts/gpu-run remote-job gpu-plan.tsv "$benchmark" "$jobs" "$workers"
+  printf -v command '%q ' bash scripts/gpu-run.sh remote-job gpu-plan.tsv "$benchmark" "$jobs" "$workers"
   {
     printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"'
     printf 'cd %q || exit 1\n' "$REMOTE_DIR"
@@ -417,7 +417,7 @@ cmd_run() {
   printf '%s\n' "$benchmark" > "$STATE/benchmark"
   date +%s > "$STATE/job_started_at"
   remote "tmux new -d -s job 'bash $REMOTE_DIR/job.sh > $REMOTE_DIR/job.log 2>&1; echo EXIT \$? >> $REMOTE_DIR/job.log'"
-  echo "Job started. Use scripts/gpu-run status."
+  echo "Job started. Use scripts/gpu-run.sh status."
 }
 
 cmd_status() {
